@@ -1,0 +1,130 @@
+import Foundation
+
+public struct Song: Codable, Hashable, Sendable {
+    public let title: String
+    public let lyrics: String
+
+    public init(title: String, lyrics: String) {
+        self.title = title
+        self.lyrics = lyrics
+    }
+}
+
+public struct SongMatch: Sendable, Equatable {
+    public let songIndex: Int
+    /// 0...1: how much of what was heard, weighted by rarity, appears in the song.
+    public let score: Double
+
+    public init(songIndex: Int, score: Double) {
+        self.songIndex = songIndex
+        self.score = score
+    }
+}
+
+/// Finds songs from imperfect transcriptions. Text is broken into words, word pairs and
+/// 5-letter pieces that ignore spaces, so "a maze in grace" still matches "amazing grace".
+/// Pieces found in few songs count for more than common ones like "Lord".
+public final class SongMatcher: Sendable {
+    public let songs: [Song]
+    private let postings: [UInt64: [Int32]]
+    private let features: [Set<UInt64>]
+    /// Holds scores down until a reasonable amount has been heard.
+    private static let evidenceNeeded = 60.0
+
+    public init(songs: [Song]) {
+        self.songs = songs
+        features = songs.map { Self.features(of: $0.title + " " + $0.lyrics) }
+        var postings: [UInt64: [Int32]] = [:]
+        for (index, set) in features.enumerated() {
+            for feature in set { postings[feature, default: []].append(Int32(index)) }
+        }
+        self.postings = postings
+    }
+
+    public func matches(for heard: String, limit: Int = 5) -> [SongMatch] {
+        guard !songs.isEmpty else { return [] }
+        var scores = [Double](repeating: 0, count: songs.count)
+        var total = 0.0
+        for feature in Self.features(of: heard) {
+            let found = postings[feature] ?? []
+            let weight = log(Double(songs.count + 1) / Double(found.count + 1)) + 0.1
+            total += weight
+            for index in found { scores[Int(index)] += weight }
+        }
+        guard total > 0 else { return [] }
+        return scores.enumerated()
+            .filter { $0.element > 0 }
+            .sorted { $0.element > $1.element }
+            .prefix(limit)
+            .map { SongMatch(songIndex: $0.offset, score: $0.element / (total + Self.evidenceNeeded)) }
+    }
+
+    /// True for two entries of what is really one song, such as different arrangements.
+    func areVersions(_ a: Int, _ b: Int) -> Bool {
+        let smaller = min(features[a].count, features[b].count)
+        return smaller > 0 && Double(features[a].intersection(features[b]).count) / Double(smaller) > 0.6
+    }
+
+    static func words(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "['’]", with: "", options: .regularExpression)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US"))
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    private static func features(of text: String) -> Set<UInt64> {
+        let words = words(text)
+        var result = Set<UInt64>()
+        for word in words { result.insert(hash("w" + word)) }
+        for (a, b) in zip(words, words.dropFirst()) { result.insert(hash("p\(a) \(b)")) }
+        let letters = Array(words.joined().utf8)
+        if letters.count >= 5 {
+            for start in 0...(letters.count - 5) { result.insert(hash(letters[start..<start + 5], seed: 7)) }
+        }
+        return result
+    }
+
+    private static func hash(_ string: String) -> UInt64 { hash(string.utf8, seed: 0) }
+
+    /// FNV-1a
+    private static func hash(_ bytes: some Sequence<UInt8>, seed: UInt64) -> UInt64 {
+        bytes.reduce(14_695_981_039_346_656_037 ^ seed) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+    }
+}
+
+/// Turns repeated searches into a steady answer: a song is named only after it is clearly
+/// ahead twice in a row, and dropped once nothing has supported it for a while.
+public struct SongDetector: Sendable {
+    public private(set) var current: Int?
+    private var candidate: Int?
+    private var streak = 0
+    private var misses = 0
+
+    static let minimumScore = 0.3
+    static let minimumLead = 1.3
+    static let checksToConfirm = 2
+    static let checksToForget = 10
+
+    public init() {}
+
+    public mutating func update(with matches: [SongMatch], in matcher: SongMatcher) {
+        guard let leader = Self.clearLeader(matches, in: matcher) else {
+            candidate = nil
+            streak = 0
+            misses += 1
+            if misses >= Self.checksToForget { current = nil }
+            return
+        }
+        misses = 0
+        streak = leader == candidate ? streak + 1 : 1
+        candidate = leader
+        if streak >= Self.checksToConfirm { current = leader }
+    }
+
+    static func clearLeader(_ matches: [SongMatch], in matcher: SongMatcher) -> Int? {
+        guard let best = matches.first, best.score >= minimumScore else { return nil }
+        let rival = matches.dropFirst().first { !matcher.areVersions(best.songIndex, $0.songIndex) }
+        if let rival, best.score < rival.score * minimumLead { return nil }
+        return best.songIndex
+    }
+}
