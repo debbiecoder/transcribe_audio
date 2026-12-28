@@ -66,35 +66,53 @@ public enum SongbookImporter {
     static func parse(_ lines: [Line]) -> [Song] {
         var songs: [Song] = []
         var title = "", number = 0, lyrics: [String] = [], inTitle = false
-        func save() {
-            guard !title.isEmpty else { return }
-            // With no printed title, go by the first line.
-            if !title.contains(where: \.isLetter), let first = lyrics.first { title += " " + first }
-            songs.append(Song(title: title, lyrics: lyrics.joined(separator: "\n")))
+        var strayNumber: Int?  // A song number seen beside the chords instead of its title.
+        var previousTitleLine: String?
+
+        func begin(_ newNumber: Int, _ name: String) {
+            if !title.isEmpty { songs.append(Song(title: title, lyrics: lyrics.joined(separator: "\n"))) }
+            title = "\(newNumber). \(name)".trimmingCharacters(in: .whitespaces)
+            (number, lyrics, inTitle, strayNumber) = (newNumber, [], true, nil)
         }
+
         for line in lines {
-            let shouting = line.isBold && isAllCaps(line.text)
-            let header = line.isBold ? line.text.firstMatch(of: #/^(\d{1,8})\.\s*(.*)$/#) : nil
-            if let header, var found = Int(header.1) {
-                let rest = String(header.2)
+            let isTitleLike = line.isBold && line.size >= 8.5 && isAllCaps(line.text) && !isChords(line.text)
+            defer { previousTitleLine = isTitleLike ? line.text : nil }
+
+            if let header = line.text.firstMatch(of: #/^(\d{1,8})\.\s*(.*)$/#), var found = Int(header.1) {
+                let name = String(header.2)
                 // A page number can run into the song number: "124394." is page 124, song 394.
-                if found > 9999, header.1.hasSuffix(String(number + 1)) { found = number + 1 }
-                let isUntitled = rest.isEmpty || isChords(rest)
-                // Verses are numbered too, so an untitled number must be the next song's.
-                if isUntitled ? (found == number + 1 && found > 20) : shouting {
-                    save()
-                    (title, number, lyrics, inTitle) = (isUntitled ? "\(found)." : "\(found). \(rest)", found, [], true)
+                let isGlued = found > 9999 && header.1.hasSuffix(String(number + 1))
+                if isGlued { found = number + 1 }
+                if name.isEmpty || isChords(name) {
+                    // Verses are numbered too, so a bare number only counts if it's the next song's.
+                    if line.isBold, found == number + 1, found > 20 {
+                        if name.isEmpty {
+                            begin(found, "")
+                        } else if let previousTitleLine, !inTitle {
+                            lyrics.removeLast()  // It was taken for a lyric.
+                            begin(found, previousTitleLine)
+                            inTitle = false
+                        } else {
+                            strayNumber = found
+                        }
+                        continue
+                    }
+                } else if (line.isBold || isGlued) && isAllCaps(name) {
+                    begin(found, name)
                     continue
                 }
             }
-            if inTitle, shouting, line.size >= 8.5, !isChords(line.text) {
+            if isTitleLike, let strayNumber, !inTitle {
+                begin(strayNumber, line.text)
+            } else if isTitleLike, inTitle {
                 title += " " + line.text  // A title that wraps.
             } else if !title.isEmpty {
                 inTitle = false
                 if let words = lyric(from: line) { lyrics.append(words) }
             }
         }
-        save()
+        if !title.isEmpty { songs.append(Song(title: title, lyrics: lyrics.joined(separator: "\n"))) }
         return songs
     }
 

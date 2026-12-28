@@ -100,8 +100,10 @@ public struct SongDetector: Sendable {
     private var streak = 0
     private var misses = 0
 
-    static let minimumScore = 0.3
-    static let minimumLead = 1.3
+    // Chosen by searching a real 1,121-song book for damaged excerpts, with and without the
+    // right song present. A low score is fine as long as nothing else comes close.
+    static let minimumScore = 0.15
+    static let minimumLead = 2.0
     static let checksToConfirm = 2
     static let checksToForget = 10
 
