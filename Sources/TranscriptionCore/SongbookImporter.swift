@@ -65,19 +65,31 @@ public enum SongbookImporter {
 
     static func parse(_ lines: [Line]) -> [Song] {
         var songs: [Song] = []
-        var title = "", number = 0, lyrics: [String] = [], inTitle = false
+        var title = "", number = 0, inTitle = false
+        var sections: [Song.Section] = [], label: String?, version: String?, lyrics: [String] = []
         var strayNumber: Int?  // A song number seen beside the chords instead of its title.
-        var previousTitleLine: String?
+        var unnumberedTitle: String?  // Starts a second version, or belongs to a stray number.
 
+        func endSection() {
+            if !lyrics.isEmpty {
+                sections.append(.init(label: label, version: version, lyrics: lyrics.joined(separator: "\n")))
+            }
+            (label, lyrics) = (nil, [])
+        }
+        func endSong() {
+            endSection()
+            if !title.isEmpty { songs.append(Song(title: title, sections: named(sections))) }
+        }
         func begin(_ newNumber: Int, _ name: String) {
-            if !title.isEmpty { songs.append(Song(title: title, lyrics: lyrics.joined(separator: "\n"))) }
+            endSong()
             title = "\(newNumber). \(name)".trimmingCharacters(in: .whitespaces)
-            (number, lyrics, inTitle, strayNumber) = (newNumber, [], true, nil)
+            (number, sections, version) = (newNumber, [], nil)
+            (inTitle, strayNumber, unnumberedTitle) = (true, nil, nil)
         }
 
         for line in lines {
-            let isTitleLike = line.isBold && line.size >= 8.5 && isAllCaps(line.text) && !isChords(line.text)
-            defer { previousTitleLine = isTitleLike ? line.text : nil }
+            let isTitleLike = line.isBold && line.size >= 8.5 && isAllCaps(line.text)
+                && !isChords(line.text) && sectionStart(line) == nil
 
             if let header = line.text.firstMatch(of: #/^(\d{1,8})\.\s*(.*)$/#), var found = Int(header.1) {
                 let name = String(header.2)
@@ -89,9 +101,8 @@ public enum SongbookImporter {
                     if line.isBold, found == number + 1, found > 20 {
                         if name.isEmpty {
                             begin(found, "")
-                        } else if let previousTitleLine, !inTitle {
-                            lyrics.removeLast()  // It was taken for a lyric.
-                            begin(found, previousTitleLine)
+                        } else if let name = unnumberedTitle {
+                            begin(found, name)
                             inTitle = false
                         } else {
                             strayNumber = found
@@ -103,26 +114,70 @@ public enum SongbookImporter {
                     continue
                 }
             }
-            if isTitleLike, let strayNumber, !inTitle {
-                begin(strayNumber, line.text)
-            } else if isTitleLike, inTitle {
+            if isTitleLike, inTitle {
                 title += " " + line.text  // A title that wraps.
+            } else if isTitleLike, let strayNumber {
+                begin(strayNumber, line.text)
+            } else if isTitleLike, sections.isEmpty, lyrics.isEmpty, !title.isEmpty {
+                title += " " + line.text  // A wrapped title split up by chords or credits.
+            } else if isTitleLike, !title.isEmpty {
+                unnumberedTitle = [unnumberedTitle, line.text].compactMap { $0 }.joined(separator: " ")
             } else if !title.isEmpty {
                 inTitle = false
-                if let words = lyric(from: line) { lyrics.append(words) }
+                let start = sectionStart(line)
+                let words = lyric(from: line, text: start?.rest ?? line.text)
+                if words != nil || start != nil, let newVersion = unnumberedTitle {
+                    endSection()
+                    (version, unnumberedTitle) = (newVersion, nil)
+                }
+                if let start {
+                    endSection()
+                    label = start.label
+                }
+                if let words { lyrics.append(words) }
             }
         }
-        if !title.isEmpty { songs.append(Song(title: title, lyrics: lyrics.joined(separator: "\n"))) }
+        endSong()
         return songs
     }
 
+    /// A song with no labels is all "Verse 1". An unlabeled part beside a labeled one is a "Verse".
+    private static func named(_ sections: [Song.Section]) -> [Song.Section] {
+        sections.map { section in
+            let hasLabels = sections.contains { $0.version == section.version && $0.label != nil }
+            guard section.label == nil else { return section }
+            return .init(label: hasLabels ? "Verse" : "Verse 1", version: section.version, lyrics: section.lyrics)
+        }
+    }
+
+    /// Recognizes "2. Second verse...", "Chorus:", "(Ending: Amen)", "Coro", "Last Chorus:".
+    static func sectionStart(_ line: Line) -> (label: String, rest: String)? {
+        if line.isItalic { return nil }
+        if line.isBold, let verse = line.text.wholeMatch(of: #/(\d{1,2})\.\s*(.*)/#) {
+            return ("Verse \(verse.1)", String(verse.2))
+        }
+        guard let match = line.text.wholeMatch(of: #/(?i)[(\[]?(last |final |ending |spanish |\d(?:st|nd|rd) )?(pre-?\s?chorus|precoro|chorus|coro|estribillo|bridge|puente|ending|final|tag|intro)\s*#?(\d+)?\s*(?:([:)\]]+)(.*))?/#),
+              line.isBold || match.4 != nil else { return nil }
+        let name = switch match.2.lowercased().filter(\.isLetter) {
+        case "prechorus", "precoro": "Pre-Chorus"
+        case "chorus", "coro", "estribillo": "Chorus"
+        case "bridge", "puente": "Bridge"
+        case "tag": "Tag"
+        case "intro": "Intro"
+        default: "Ending"
+        }
+        var rest = String(match.5 ?? "")
+        if rest.hasSuffix(")"), !rest.contains("(") { rest.removeLast() }  // "(Ending: Amen)"
+        let prefix = match.1?.lowercased() ?? ""
+        let isLast = prefix.hasPrefix("last") || prefix.hasPrefix("final") || prefix.hasPrefix("ending")
+        let number = match.3 ?? (prefix.first?.isNumber == true ? prefix.prefix(1) : nil)
+        return ((isLast ? "Last " : "") + name + (number.map { " \($0)" } ?? ""), rest)
+    }
+
     /// The sung words on a line, or nil if there are none.
-    static func lyric(from line: Line) -> String? {
-        if line.isItalic || isChords(line.text) || line.text.contains(#/©|CCLI|Rev\d{4}/#) { return nil }
-        let text = line.text
-            .replacing(#/^\d{1,2}\.\s*/#, with: "")
-            .replacing(#/^(?i:chorus|verse|bridge|coro|estribillo|puente|ending|tag|intro)\s*\d*\s*:\s*/#, with: "")
-            .replacing(#/\(?\b\d\s?[xX]\b\)?/#, with: "")
+    static func lyric(from line: Line, text: String) -> String? {
+        if line.isItalic || isChords(text) || line.text.contains(#/©|CCLI|Rev\d{4}/#) { return nil }
+        let text = text.replacing(#/\(?\b\d\s?[xX]\b\)?/#, with: "")
         let words = text.split(whereSeparator: \.isWhitespace).filter {
             // "A" is usually the word, not the chord.
             $0 == "A" || !isChord($0)

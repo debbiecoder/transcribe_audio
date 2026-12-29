@@ -26,6 +26,7 @@ struct ContentView: View {
                     if track.id != model.tracks.last?.id { Divider() }
                 }
             }
+            .frame(minHeight: 120)
             if let message = model.errorMessage {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
@@ -34,7 +35,7 @@ struct ContentView: View {
             Divider()
             controls
         }
-        .frame(minWidth: 620, minHeight: 440)
+        .frame(minWidth: 620, minHeight: 480)
         .task { await model.loadSongs() }
         .fileImporter(isPresented: $isChoosingFile, allowedContentTypes: [.pdf]) { result in
             if case .success(let url) = result { Task { await model.importSongs(from: url) } }
@@ -46,7 +47,10 @@ struct ContentView: View {
             Text(songHeadline)
                 .font(.largeTitle.bold())
                 .foregroundStyle(model.currentSong == nil ? .secondary : .primary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.6)
                 .textSelection(.enabled)
+            sectionView
             ForEach(model.candidates) { candidate in
                 HStack {
                     Text(candidate.title).lineLimit(1)
@@ -59,8 +63,27 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
+        // Room for a title, a section and four matches, so the divider rarely moves.
+        .frame(maxWidth: .infinity, minHeight: 210, alignment: .topLeading)
         .padding(20)
+        // Always as tall as its contents; the transcripts below give up the space instead.
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var sectionView: some View {
+        if let section = model.currentSection {
+            VStack(alignment: .leading, spacing: 2) {
+                Text([section.label, section.version].compactMap { $0 }.joined(separator: " · "))
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(.tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(section.lyrics.split(separator: "\n").first.map { "“\($0)…”" } ?? "")
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private var songHeadline: String {

@@ -1,12 +1,32 @@
 import Foundation
 
 public struct Song: Codable, Hashable, Sendable {
+    public struct Section: Codable, Hashable, Sendable {
+        /// "Verse 2", "Chorus"... or nil if the songbook doesn't say.
+        public let label: String?
+        /// The title of a second version of the song, such as its Spanish translation.
+        public let version: String?
+        public let lyrics: String
+
+        public init(label: String?, version: String? = nil, lyrics: String) {
+            self.label = label
+            self.version = version
+            self.lyrics = lyrics
+        }
+    }
+
     public let title: String
-    public let lyrics: String
+    public let sections: [Section]
+
+    public var lyrics: String { sections.map(\.lyrics).joined(separator: "\n") }
+
+    public init(title: String, sections: [Section]) {
+        self.title = title
+        self.sections = sections
+    }
 
     public init(title: String, lyrics: String) {
-        self.title = title
-        self.lyrics = lyrics
+        self.init(title: title, sections: [Section(label: nil, lyrics: lyrics)])
     }
 }
 
@@ -33,7 +53,10 @@ public final class SongMatcher: Sendable {
 
     public init(songs: [Song]) {
         self.songs = songs
-        features = songs.map { Self.features(of: $0.title + " " + $0.lyrics) }
+        features = songs.map { song in
+            let versions = Set(song.sections.compactMap(\.version)).sorted()
+            return Self.features(of: ([song.title] + versions + [song.lyrics]).joined(separator: " "))
+        }
         var postings: [UInt64: [Int32]] = [:]
         for (index, set) in features.enumerated() {
             for feature in set { postings[feature, default: []].append(Int32(index)) }
@@ -72,7 +95,7 @@ public final class SongMatcher: Sendable {
             .filter { !$0.isEmpty }
     }
 
-    private static func features(of text: String) -> Set<UInt64> {
+    static func features(of text: String) -> Set<UInt64> {
         let words = words(text)
         var result = Set<UInt64>()
         for word in words { result.insert(hash("w" + word)) }

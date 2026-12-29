@@ -17,7 +17,7 @@ final class SongbookImporterTests: XCTestCase {
             line("25.", bold: true), line("OLD HYMN", bold: true), line("1.", bold: true), line("Was blind"),
             line("12426. PSALM 121", size: 8), line("I lift my eyes"),
         ])
-        XCTAssertEqual(songs, [
+        XCTAssertEqual(songs.map { Song(title: $0.title, lyrics: $0.lyrics) }, [
             Song(title: "21. AMAZING GRACE HOW SWEET", lyrics: "Amazing grace how sweet\nthe sound\nA wretch like me"),
             Song(title: "22. SANTO", lyrics: "Santo, santo, Señor"),
             Song(title: "23. STRAY NUMBER", lyrics: "Early in the morning"),
@@ -25,5 +25,36 @@ final class SongbookImporterTests: XCTestCase {
             Song(title: "25. OLD HYMN", lyrics: "Was blind"),
             Song(title: "26. PSALM 121", lyrics: "I lift my eyes"),
         ])
+    }
+
+    func testSectionsAndSpanishVersion() {
+        let song = SongbookImporter.parse([
+            line("21. YES, I KNOW!", bold: true), line("Anna Waterman", italic: true, size: 8),
+            line("1. Come, ye sinners,", bold: true), line("lost and hopeless"),
+            line("Chorus:", bold: true), line("And I know, yes, I know"),
+            line("Last Chorus:", bold: true), line("Glory, I know"), line("(Ending: Amen)"),
+            line("EN PECADO", bold: true), line("YO VAGABA", bold: true),
+            line("1. En pecado yo vagaba", bold: true), line("Coro:", bold: true), line("Y yo sé, sí, yo sé"),
+        ])
+        XCTAssertEqual(song, [Song(title: "21. YES, I KNOW!", sections: [
+            .init(label: "Verse 1", lyrics: "Come, ye sinners,\nlost and hopeless"),
+            .init(label: "Chorus", lyrics: "And I know, yes, I know"),
+            .init(label: "Last Chorus", lyrics: "Glory, I know"),
+            .init(label: "Ending", lyrics: "Amen"),
+            .init(label: "Verse 1", version: "EN PECADO YO VAGABA", lyrics: "En pecado yo vagaba"),
+            .init(label: "Chorus", version: "EN PECADO YO VAGABA", lyrics: "Y yo sé, sí, yo sé"),
+        ])])
+    }
+
+    func testSongWithoutLabelsIsVerse1() {
+        let songs = SongbookImporter.parse([
+            line("21. MORE LIKE YOU", bold: true), line("Lord, I want to be"),
+            line("SER COMO TÚ", bold: true), line("Señor, quiero ser"),
+        ])
+        XCTAssertEqual(songs.first?.sections, [
+            .init(label: "Verse 1", lyrics: "Lord, I want to be"),
+            .init(label: "Verse 1", version: "SER COMO TÚ", lyrics: "Señor, quiero ser"),
+        ])
+        XCTAssertEqual(SectionTracker(songIndex: 0, song: Song(title: "One part", lyrics: "la")).current, 0)
     }
 }

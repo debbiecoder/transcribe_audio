@@ -94,7 +94,7 @@ final class BilingualTests: XCTestCase {
         XCTAssertEqual(say.terminationStatus, 0)
 
         var sessions: [TranscriptionSession] = []
-        for id in ["en-US", "es-US"] { sessions.append(try await TranscriptionSession(locale: Locale(identifier: id))) }
+        for id in ["en-US", "es-US"] { sessions.append(try await TranscriptionSession(locale: Locale(identifier: id), fastResults: id == "es-US")) }
         let readers = sessions.map { session in
             let updates = session.updates
             return Task {

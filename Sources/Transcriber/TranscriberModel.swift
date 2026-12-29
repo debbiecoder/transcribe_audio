@@ -14,11 +14,13 @@ final class LanguageTrack: Identifiable {
 
     let name: String
     let locale: Locale
+    let fastResults: Bool
     private(set) var chunks: [Chunk] = []
     private(set) var live = ""
 
-    init(name: String, language: String, fallback: String) {
+    init(name: String, language: String, fallback: String, fastResults: Bool = false) {
         self.name = name
+        self.fastResults = fastResults
         let current = Locale.current
         locale = current.language.languageCode?.identifier == language ? current : Locale(identifier: fallback)
     }
@@ -71,12 +73,13 @@ final class TranscriberModel {
     private(set) var songCount = 0
     private(set) var isImporting = false
     private(set) var currentSong: Song?
+    private(set) var currentSection: Song.Section?
     private(set) var candidates: [Candidate] = []
 
     // Apple's model hears one language at a time, so both run side by side.
     let tracks = [
         LanguageTrack(name: "English", language: "en", fallback: "en-US"),
-        LanguageTrack(name: "Español", language: "es", fallback: "es-US"),
+        LanguageTrack(name: "Español", language: "es", fallback: "es-US", fastResults: true),
     ]
 
     var isEmpty: Bool { tracks.allSatisfy { $0.chunks.isEmpty && $0.live.isEmpty } }
@@ -84,6 +87,7 @@ final class TranscriberModel {
 
     private var matcher: SongMatcher?
     private var detector = SongDetector()
+    private var sectionTracker: SectionTracker?
     private var sessions: [TranscriptionSession] = []
     private var microphone: Microphone?
     private var readers: [Task<Void, Never>] = []
@@ -142,7 +146,7 @@ final class TranscriberModel {
                 throw TranscriptionError.microphoneDenied
             }
             for track in tracks {
-                let session = try await TranscriptionSession(locale: track.locale) { [weak self] in
+                let session = try await TranscriptionSession(locale: track.locale, fastResults: track.fastResults) { [weak self] in
                     await self?.showDownloading()
                 }
                 sessions.append(session)
@@ -164,8 +168,12 @@ final class TranscriberModel {
             state = .recording
             searching = Task { [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(2))
+                    // Sections change faster than songs, so they're checked twice as often.
+                    try? await Task.sleep(for: .seconds(1))
+                    self?.followSection()
+                    try? await Task.sleep(for: .seconds(1))
                     await self?.search()
+                    self?.followSection()
                 }
             }
         } catch {
@@ -212,7 +220,23 @@ final class TranscriberModel {
         }
     }
 
+    private func followSection() {
+        guard state == .recording else { return }  // Keep the last answer on screen after Stop.
+        guard let index = detector.current, let song = currentSong else {
+            sectionTracker = nil
+            currentSection = nil
+            return
+        }
+        if sectionTracker?.songIndex != index { sectionTracker = SectionTracker(songIndex: index, song: song) }
+        // The first answer can draw on more words; after that, only the latest matter.
+        let words = sectionTracker?.current == nil ? 20 : SectionTracker.recentWords
+        sectionTracker?.update(heard: tracks.map { $0.recentText(seconds: 15, maxWords: words) })
+        currentSection = sectionTracker?.current.map { song.sections[$0] }
+    }
+
     private func clearDetection() {
+        sectionTracker = nil
+        currentSection = nil
         detector = SongDetector()
         currentSong = nil
         candidates = []

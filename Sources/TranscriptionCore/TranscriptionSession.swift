@@ -31,7 +31,13 @@ public final class TranscriptionSession: @unchecked Sendable {
     private let input: AsyncStream<AnalyzerInput>.Continuation
     private let converter: BufferConverter
 
-    public init(locale: Locale = .current, onDownload: @Sendable () async -> Void = {}) async throws {
+    /// `fastResults` delivers live text sooner, at a small cost in accuracy. Spanish needs it:
+    /// without it, that model holds its text back and releases it about every 12 seconds.
+    public init(
+        locale: Locale = .current,
+        fastResults: Bool = false,
+        onDownload: @Sendable () async -> Void = {}
+    ) async throws {
         guard SpeechTranscriber.isAvailable else { throw TranscriptionError.unavailable }
         var supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
         if supported == nil {
@@ -42,7 +48,7 @@ public final class TranscriptionSession: @unchecked Sendable {
         transcriber = SpeechTranscriber(
             locale: supported,
             transcriptionOptions: [],
-            reportingOptions: [.volatileResults],
+            reportingOptions: fastResults ? [.volatileResults, .fastResults] : [.volatileResults],
             attributeOptions: []
         )
         // The language model is a one-time system download.
