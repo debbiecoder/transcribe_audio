@@ -50,6 +50,10 @@ public final class SongMatcher: Sendable {
     private let features: [Set<UInt64>]
     /// Holds scores down until a reasonable amount has been heard.
     private static let evidenceNeeded = 60.0
+    /// Score overlapping stretches so one clear line still identifies the song when
+    /// other voices garble the rest of the window.
+    private static let windowSize = 16
+    private static let windowStride = 8
 
     public init(songs: [Song]) {
         self.songs = songs
@@ -66,20 +70,45 @@ public final class SongMatcher: Sendable {
 
     public func matches(for heard: String, limit: Int = 5) -> [SongMatch] {
         guard !songs.isEmpty else { return [] }
-        var scores = [Double](repeating: 0, count: songs.count)
-        var total = 0.0
-        for feature in Self.features(of: heard) {
-            let found = postings[feature] ?? []
-            let weight = log(Double(songs.count + 1) / Double(found.count + 1)) + 0.1
-            total += weight
-            for index in found { scores[Int(index)] += weight }
+        let heardWords = Self.words(heard)
+        guard !heardWords.isEmpty else { return [] }
+        var best = [Double](repeating: 0, count: songs.count)
+        for window in Self.windows(of: heardWords) {
+            var scores = [Double](repeating: 0, count: songs.count)
+            var total = 0.0
+            for feature in Self.features(of: window) {
+                // Ignore noise the songbook has never seen instead of letting it dilute every song.
+                guard let found = postings[feature], !found.isEmpty else { continue }
+                let weight = log(Double(songs.count + 1) / Double(found.count + 1)) + 0.1
+                total += weight
+                for index in found { scores[Int(index)] += weight }
+            }
+            guard total > 0 else { continue }
+            let denominator = total + Self.evidenceNeeded
+            for index in scores.indices where scores[index] > 0 {
+                best[index] = max(best[index], scores[index] / denominator)
+            }
         }
-        guard total > 0 else { return [] }
-        return scores.enumerated()
+        return best.enumerated()
             .filter { $0.element > 0 }
             .sorted { $0.element > $1.element }
             .prefix(limit)
-            .map { SongMatch(songIndex: $0.offset, score: $0.element / (total + Self.evidenceNeeded)) }
+            .map { SongMatch(songIndex: $0.offset, score: $0.element) }
+    }
+
+    /// Overlapping stretches of recent words, so a clear bit of singing still scores
+    /// even when the rest of the transcript is garbled by other voices.
+    static func windows(of words: [String]) -> [String] {
+        guard words.count > windowSize else { return [words.joined(separator: " ")] }
+        var result: [String] = []
+        var start = 0
+        while start < words.count {
+            let end = min(start + windowSize, words.count)
+            result.append(words[start..<end].joined(separator: " "))
+            if end == words.count { break }
+            start += windowStride
+        }
+        return result
     }
 
     /// True for two entries of what is really one song, such as different arrangements.
@@ -98,7 +127,17 @@ public final class SongMatcher: Sendable {
     static func features(of text: String) -> Set<UInt64> {
         let words = words(text)
         var result = Set<UInt64>()
-        for word in words { result.insert(hash("w" + word)) }
+        for word in words {
+            result.insert(hash("w" + word))
+            // Small in-word pieces still match when group singing garbles a letter or
+            // drops or inserts a word, without depending on the word boundaries.
+            let letters = Array(word.utf8)
+            if letters.count >= 3 {
+                for start in 0...(letters.count - 3) {
+                    result.insert(hash(letters[start..<start + 3], seed: 11))
+                }
+            }
+        }
         for (a, b) in zip(words, words.dropFirst()) { result.insert(hash("p\(a) \(b)")) }
         let letters = Array(words.joined().utf8)
         if letters.count >= 5 {
@@ -126,6 +165,9 @@ public struct SongDetector: Sendable {
     // Chosen by searching a real 1,121-song book for damaged excerpts, with and without the
     // right song present. A low score is fine as long as nothing else comes close.
     static let minimumScore = 0.15
+    /// Crowded singing gives lower scores, so a very clear lead can pass on a bit less.
+    static let relaxedScore = 0.12
+    static let strongLead = 3.0
     static let minimumLead = 2.0
     static let checksToConfirm = 2
     static let checksToForget = 10
@@ -147,8 +189,10 @@ public struct SongDetector: Sendable {
     }
 
     static func clearLeader(_ matches: [SongMatch], in matcher: SongMatcher) -> Int? {
-        guard let best = matches.first, best.score >= minimumScore else { return nil }
+        guard let best = matches.first else { return nil }
         let rival = matches.dropFirst().first { !matcher.areVersions(best.songIndex, $0.songIndex) }
+        let lead = rival.map { best.score / max($0.score, 0.0001) } ?? .infinity
+        if best.score < minimumScore, !(best.score >= relaxedScore && lead >= strongLead) { return nil }
         if let rival, best.score < rival.score * minimumLead { return nil }
         return best.songIndex
     }

@@ -25,4 +25,18 @@ final class SectionTrackerTests: XCTestCase {
         XCTAssertEqual(hear("mumble mumble"), 3)
         XCTAssertEqual(hear("my chains are gone I been set free"), 1)  // Back to the chorus.
     }
+
+    func testNoisySingingStillFollowsSections() {
+        var tracker = SectionTracker(songIndex: 0, song: song)
+        func hear(_ text: String) -> Int? {
+            tracker.update(heard: [text])
+            return tracker.current
+        }
+        XCTAssertNil(hear("good morning everyone please sit"))
+        XCTAssertEqual(hear("amazin grace hallelujah how sweet this sound hallelujah"), 0)
+        XCTAssertEqual(hear("my chains are gone hallelujah I been set free hallelujah"), 1)
+        XCTAssertEqual(hear("through many danger toys hallelujah and snares"), 2)
+        XCTAssertEqual(hear("praise the lord hallelujah praise the lord"), 2)  // Shared line: stay put.
+        XCTAssertEqual(hear("so bleeme grass yah hallelujah sublime gracia del senor que a un"), 3)
+    }
 }

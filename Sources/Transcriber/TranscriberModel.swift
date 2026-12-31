@@ -35,18 +35,11 @@ final class LanguageTrack: Identifiable {
             .suffix(maxWords).joined(separator: " ")
     }
 
-    /// Returns true when the update brought new words, rather than repeating or clearing the live guess.
-    @discardableResult
-    func apply(_ update: TranscriptionSession.Update) -> Bool {
+    func apply(_ update: TranscriptionSession.Update) {
         if update.isFinal {
-            let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
             settle(update.text)
-            return !text.isEmpty
         } else {
-            let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text != live else { return false }
-            live = text
-            return !text.isEmpty
+            live = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
@@ -81,7 +74,12 @@ final class TranscriberModel {
     private(set) var isImporting = false
     private(set) var currentSong: Song?
     private(set) var currentSection: Song.Section?
+    private(set) var currentSongIndex: Int?
+    private(set) var currentSectionIndex: Int?
     private(set) var candidates: [Candidate] = []
+    /// When on, the app follows the song and section by itself. When off, the user picks
+    /// a guess and the part that is currently playing.
+    private(set) var isAutoMode = true
 
     // Apple's model hears one language at a time, so the user picks which one to listen for.
     let tracks = [
@@ -101,9 +99,8 @@ final class TranscriberModel {
     private var microphone: Microphone?
     private var readers: [Task<Void, Never>] = []
     private var searching: Task<Void, Never>?
-    /// Clear the old transcript and song answers after this many seconds with no new words.
+    /// Clear the old transcript and song answers after this many seconds of microphone silence.
     private static let quietTimeout: TimeInterval = 10
-    private var activity = ActivityTracker(timeout: quietTimeout)
 
     func loadSongs() async {
         do {
@@ -146,7 +143,28 @@ final class TranscriberModel {
     func clear() {
         tracks.forEach { $0.clear() }
         clearDetection()
-        activity.reset()
+    }
+
+    func setAutoMode(_ enabled: Bool) {
+        guard isAutoMode != enabled else { return }
+        isAutoMode = enabled
+        if enabled { showAutomaticSong() }
+    }
+
+    /// In manual mode, picking a guess shows that song's full lyrics.
+    func selectSong(at index: Int) {
+        guard !isAutoMode, let matcher, matcher.songs.indices.contains(index) else { return }
+        currentSong = matcher.songs[index]
+        currentSongIndex = index
+        currentSection = nil
+        currentSectionIndex = nil
+    }
+
+    /// In manual mode, picking a part marks it as what is currently playing.
+    func selectSection(at index: Int) {
+        guard !isAutoMode, let song = currentSong, song.sections.indices.contains(index) else { return }
+        currentSectionIndex = index
+        currentSection = song.sections[index]
     }
 
     /// Switches the transcription language. While recording, the current session is
@@ -184,7 +202,10 @@ final class TranscriberModel {
             readers.append(Task { [weak self] in
                 do {
                     for try await update in updates {
-                        if track.apply(update) { self?.activity.record() }
+                        if !update.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            self?.microphone?.recordActivity()
+                        }
+                        track.apply(update)
                     }
                 } catch {
                     self?.fail(error)
@@ -197,7 +218,6 @@ final class TranscriberModel {
             self.microphone = microphone
             try microphone.start()
             state = .recording
-            activity.record()
             searching = Task { [weak self] in
                 while !Task.isCancelled {
                     // Sections change faster than songs, so they're checked twice as often.
@@ -254,40 +274,68 @@ final class TranscriberModel {
         }.value
         guard state == .recording else { return }
         detector.update(with: matches, in: matcher)
-        currentSong = detector.current.map { matcher.songs[$0] }
         candidates = matches.prefix(4).filter { $0.score >= 0.1 }.map {
             Candidate(id: $0.songIndex, title: matcher.songs[$0.songIndex].title, score: $0.score)
+        }
+        if isAutoMode { showAutomaticSong() }
+    }
+
+    /// Puts the automatically detected song and section on screen, if Auto-mode is on.
+    private func showAutomaticSong() {
+        guard isAutoMode else { return }
+        // A song that briefly stops matching while singing continues stays on screen;
+        // only clearing or real silence wipes the lyrics.
+        guard let matcher, let index = detector.current else { return }
+        let song = matcher.songs[index]
+        currentSong = song
+        currentSongIndex = index
+        if sectionTracker?.songIndex == index, let sectionIndex = sectionTracker?.current {
+            currentSectionIndex = sectionIndex
+            currentSection = song.sections[sectionIndex]
+        } else {
+            currentSection = nil
+            currentSectionIndex = nil
         }
     }
 
     private func followSection() {
         guard state == .recording else { return }  // Keep the last answer on screen after Stop.
-        guard let index = detector.current, let song = currentSong else {
+        guard let matcher, let index = detector.current, matcher.songs.indices.contains(index) else {
+            // Keep the last part highlighted while singing continues; the detector may
+            // simply be waiting for a clearer phrase.
             sectionTracker = nil
-            currentSection = nil
             return
         }
+        let song = matcher.songs[index]
         if sectionTracker?.songIndex != index { sectionTracker = SectionTracker(songIndex: index, song: song) }
         // The first answer can draw on more words; after that, only the latest matter.
         let words = sectionTracker?.current == nil ? 20 : SectionTracker.recentWords
         sectionTracker?.update(heard: [activeTrack.recentText(seconds: 15, maxWords: words)])
-        currentSection = sectionTracker?.current.map { song.sections[$0] }
+        if isAutoMode {
+            currentSong = song
+            currentSongIndex = index
+            let sectionIndex = sectionTracker?.current
+            currentSectionIndex = sectionIndex
+            currentSection = sectionIndex.map { song.sections[$0] }
+        }
     }
 
-    /// A long quiet spell ends the current song: wipe what was heard and start fresh,
-    /// so the next song is matched only from its own words.
+    /// A long spell of real microphone silence ends the current song: wipe what was heard
+    /// and start fresh. Ambient sound or music keeps the screen as it is.
     private func resetIfQuiet() {
-        guard state == .recording, activity.hasTimedOut() else { return }
+        guard state == .recording, microphone?.hasBeenSilent(for: Self.quietTimeout) == true else { return }
         tracks.forEach { $0.clear() }
         clearDetection()
-        activity.reset()
+        microphone?.resetSilence()
     }
 
     private func clearDetection() {
         sectionTracker = nil
         currentSection = nil
+        currentSectionIndex = nil
         detector = SongDetector()
         currentSong = nil
+        currentSongIndex = nil
         candidates = []
     }
 
@@ -302,7 +350,6 @@ final class TranscriberModel {
         microphone = nil
         readers = []
         searching = nil
-        activity.reset()
         state = .idle
     }
 

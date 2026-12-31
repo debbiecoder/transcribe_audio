@@ -1,4 +1,5 @@
 import SwiftUI
+import TranscriptionCore
 import UniformTypeIdentifiers
 
 @main
@@ -56,23 +57,10 @@ struct ContentView: View {
 
     private var lyricsPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let section = model.currentSection {
-                Text([section.label, section.version].compactMap { $0 }.joined(separator: " · "))
-                    .font(.title.weight(.semibold))
-                    .foregroundStyle(.tint)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                // The whole part from the songbook, scrollable when it runs long.
-                ScrollView {
-                    Text(section.lyrics)
-                        .font(.title3)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .id(section)
+            if let song = model.currentSong {
+                songLyrics(song)
             } else {
-                Text("Lyrics will appear here once the song and part are recognized.")
+                Text(emptyLyricsHint)
                     .foregroundStyle(.secondary)
             }
         }
@@ -80,9 +68,85 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private var emptyLyricsHint: String {
+        if model.songCount == 0 { return "Import a songbook to see lyrics here." }
+        if model.isAutoMode { return "Lyrics will appear here once the song and part are recognized." }
+        return "Auto-mode is off. Click a song guess on the right to see its full lyrics."
+    }
+
+    /// The whole guessed song, with the current part highlighted. In manual mode each part
+    /// can be clicked to mark it as what is currently playing.
+    private func songLyrics(_ song: Song) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(song.sections.indices, id: \.self) { index in
+                        let section = song.sections[index]
+                        let selected = model.currentSectionIndex == index
+                        Group {
+                            if model.isAutoMode {
+                                sectionBlock(section, selected: selected)
+                            } else {
+                                Button {
+                                    model.selectSection(at: index)
+                                } label: {
+                                    sectionBlock(section, selected: selected)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Mark this part as what is currently playing")
+                            }
+                        }
+                        .id(index)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: model.currentSongIndex) { _, _ in
+                guard !song.sections.isEmpty else { return }
+                proxy.scrollTo(0, anchor: .top)
+            }
+            .onChange(of: model.currentSectionIndex) { _, index in
+                guard model.isAutoMode, let index else { return }
+                withAnimation { proxy.scrollTo(index, anchor: .center) }
+            }
+        }
+    }
+
+    private func sectionBlock(_ section: Song.Section, selected: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let heading = [section.label, section.version].compactMap { $0 }.joined(separator: " · ")
+            if !heading.isEmpty {
+                Text(heading)
+                    .font(.headline)
+                    .underline(selected, color: .accentColor)
+                    .foregroundStyle(.tint)
+            }
+            Text(section.lyrics)
+                .font(.title3)
+                .underline(selected, color: .accentColor)
+                .lineSpacing(4)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            selected ? Color.accentColor.opacity(0.12) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .contentShape(Rectangle())
+    }
+
     /// The right side: the current song guess and every candidate with its confidence.
     private var guessesPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Toggle("Auto-mode", isOn: Binding(
+                get: { model.isAutoMode },
+                set: { model.setAutoMode($0) }
+            ))
+            .toggleStyle(.switch)
             Text(songHeadline)
                 .font(.largeTitle.bold())
                 .foregroundStyle(model.currentSong == nil ? .secondary : .primary)
@@ -90,22 +154,37 @@ struct ContentView: View {
                 .minimumScaleFactor(0.6)
                 .textSelection(.enabled)
             ForEach(model.candidates) { candidate in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(candidate.title).lineLimit(2)
-                        Spacer(minLength: 8)
-                        Text(candidate.score, format: .percent.precision(.fractionLength(0)))
-                            .monospacedDigit()
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                    ProgressView(value: min(candidate.score, 1))
-                }
-                .foregroundStyle(.secondary)
+                candidateRow(candidate)
             }
             Spacer(minLength: 0)
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func candidateRow(_ candidate: TranscriberModel.Candidate) -> some View {
+        let selected = model.currentSongIndex == candidate.id
+        return Button {
+            model.selectSong(at: candidate.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(candidate.title)
+                        .lineLimit(2)
+                        .fontWeight(selected ? .semibold : .regular)
+                    Spacer(minLength: 8)
+                    Text(candidate.score, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                        .frame(width: 44, alignment: .trailing)
+                }
+                ProgressView(value: min(candidate.score, 1))
+            }
+            .foregroundStyle(selected ? .primary : .secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isAutoMode)
+        .help(model.isAutoMode ? "Turn off Auto-mode to choose a guess" : "Show this song's full lyrics")
     }
 
     private var songHeadline: String {

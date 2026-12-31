@@ -132,6 +132,8 @@ final class BufferConverter {
             inputStatus.pointee = .haveData
             return buffer
         }
-        return status == .error || output.frameLength == 0 ? nil : output
+        guard status != .error, output.frameLength > 0 else { return nil }
+        AudioConditioner.limit(output)
+        return output
     }
 }

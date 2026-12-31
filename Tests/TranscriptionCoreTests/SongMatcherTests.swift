@@ -57,6 +57,35 @@ final class SongMatcherTests: XCTestCase {
         XCTAssertNil(detected("holy lord"))
     }
 
+    func testCrowdedSingingStillFindsSong() {
+        let matcher = Fixture.matcher
+        let cases = [
+            ("amazing grace amazing grace hallelujah how sweet the sound hallelujah that saved a wretch like me hallelujah i once was lost lost but now am found hallelujah was blind but now i see", "Amazing Grace"),
+            ("castillo fuerte castillo fuerte aleluya es nuestro dios hallelujah defensa y buen escudo aleluya con su poder nos librara en este trance agudo", "Castillo Fuerte"),
+        ]
+        for (heard, title) in cases {
+            let matches = matcher.matches(for: heard)
+            XCTAssertEqual(SongDetector.clearLeader(matches, in: matcher).map { matcher.songs[$0].title }, title, heard)
+        }
+    }
+
+    func testClearLineSurvivesGarbledRestOfTranscript() {
+        let matcher = Fixture.matcher
+        let speech = "good morning everyone please remember the parking lot will be closed on Tuesday and coffee is served downstairs after the service"
+        let heard = speech + " amazing grace how sweet the sound that saved a wretch like me"
+        let matches = matcher.matches(for: heard)
+        XCTAssertEqual(SongDetector.clearLeader(matches, in: matcher).map { matcher.songs[$0].title }, "Amazing Grace")
+    }
+
+    func testDetectorAcceptsLowerScoreWithStrongLead() {
+        let matcher = Fixture.matcher
+        let matches = [SongMatch(songIndex: 0, score: 0.13), SongMatch(songIndex: 1, score: 0.03)]
+        XCTAssertEqual(SongDetector.clearLeader(matches, in: matcher), 0)
+        // A weak match that isn't far ahead of a rival still waits.
+        let close = [SongMatch(songIndex: 0, score: 0.13), SongMatch(songIndex: 1, score: 0.08)]
+        XCTAssertNil(SongDetector.clearLeader(close, in: matcher))
+    }
+
     func testVersionsOfOneSongDoNotBlockEachOther() {
         let hymn = Fixture.hymns[0]
         let matcher = SongMatcher(songs: Fixture.hymns + [Song(title: "Amazing Grace (Alt)", lyrics: hymn.lyrics + " Praise God, praise God.")])

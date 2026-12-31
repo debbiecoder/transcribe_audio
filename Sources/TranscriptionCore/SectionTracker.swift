@@ -11,6 +11,8 @@ public struct SectionTracker: Sendable {
     /// The song is already known at this point, so a best guess beats showing nothing.
     static let minimumFirstScore = 0.05
     static let minimumLead = 1.4
+    /// Enough matching weight that a stray phonetic coincidence can't name a section.
+    static let minimumEvidence = 8.0
 
     public let songIndex: Int
     public private(set) var current: Int?
@@ -28,8 +30,11 @@ public struct SectionTracker: Sendable {
 
     /// `heard` holds the latest words from each language's transcript.
     public mutating func update(heard: [String]) {
-        guard let scores = heard.map(scores(for:)).max(by: { ($0.max() ?? 0) < ($1.max() ?? 0) }),
-              let best = scores.max(), best >= (current == nil ? Self.minimumFirstScore : Self.minimumScore) else { return }
+        guard let result = heard.map(scores(for:)).max(by: { ($0.scores.max() ?? 0) < ($1.scores.max() ?? 0) }),
+              let best = result.scores.max(),
+              result.evidence >= Self.minimumEvidence,
+              best >= (current == nil ? Self.minimumFirstScore : Self.minimumScore) else { return }
+        let scores = result.scores
         // Stay unless another section fits clearly better.
         if let current, scores[current] * Self.minimumLead >= best { return }
         // Of sections that fit equally well, songs usually move on to the next one.
@@ -37,14 +42,22 @@ public struct SectionTracker: Sendable {
         current = tied.first { $0 > (current ?? -1) } ?? tied.first
     }
 
-    private func scores(for heard: String) -> [Double] {
+    private func scores(for heard: String) -> (scores: [Double], evidence: Double) {
         var scores = [Double](repeating: 0, count: sections.count)
         var total = 5.0  // Keeps a word or two from deciding.
+        var evidence = 0.0
         for feature in SongMatcher.features(of: heard) {
-            let weight = log(Double(sections.count + 1) / Double(max(1, sectionsContaining[feature] ?? 0))) + 0.05
+            guard let count = sectionsContaining[feature] else {
+                // Unrecognized noise matters a little, not as much as real song words,
+                // so a phrase full of transcription garbage still recognizes its part.
+                total += 0.1
+                continue
+            }
+            let weight = log(Double(sections.count + 1) / Double(max(1, count))) + 0.05
             total += weight
+            evidence += weight
             for index in sections.indices where sections[index].contains(feature) { scores[index] += weight }
         }
-        return scores.map { $0 / total }
+        return (scores.map { $0 / total }, evidence)
     }
 }
