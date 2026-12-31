@@ -18,15 +18,12 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            songPanel
-            Divider()
             HStack(spacing: 0) {
-                ForEach(model.tracks) { track in
-                    TranscriptView(track: track)
-                    if track.id != model.tracks.last?.id { Divider() }
-                }
+                lyricsColumn
+                Divider()
+                guessesPanel
+                    .frame(width: 320)
             }
-            .frame(minHeight: 120)
             if let message = model.errorMessage {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
@@ -42,54 +39,106 @@ struct ContentView: View {
         }
     }
 
-    private var songPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(songHeadline)
-                .font(.largeTitle.bold())
-                .foregroundStyle(model.currentSong == nil ? .secondary : .primary)
-                .lineLimit(2)
-                .minimumScaleFactor(0.6)
-                .textSelection(.enabled)
-            sectionView
-            ForEach(model.candidates) { candidate in
-                HStack {
-                    Text(candidate.title).lineLimit(1)
-                    Spacer()
-                    ProgressView(value: min(candidate.score, 1)).frame(width: 120)
-                    Text(candidate.score, format: .percent.precision(.fractionLength(0)))
-                        .monospacedDigit()
-                        .frame(width: 44, alignment: .trailing)
-                }
-                .foregroundStyle(.secondary)
+    /// The left side: the songbook lyrics for the current part, with the live transcript below.
+    private var lyricsColumn: some View {
+        VStack(spacing: 0) {
+            lyricsPanel
+            Divider()
+            VStack(spacing: 0) {
+                languageTabs
+                Divider()
+                TranscriptView(track: model.activeTrack)
             }
+            .frame(minHeight: 130, maxHeight: 180)
         }
-        // Room for a title, a section and four matches, so the divider rarely moves.
-        .frame(maxWidth: .infinity, minHeight: 210, alignment: .topLeading)
-        .padding(20)
-        // Always as tall as its contents; the transcripts below give up the space instead.
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @ViewBuilder
-    private var sectionView: some View {
-        if let section = model.currentSection {
-            VStack(alignment: .leading, spacing: 2) {
+    private var lyricsPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let section = model.currentSection {
                 Text([section.label, section.version].compactMap { $0 }.joined(separator: " · "))
                     .font(.title.weight(.semibold))
                     .foregroundStyle(.tint)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                Text(section.lyrics.split(separator: "\n").first.map { "“\($0)…”" } ?? "")
-                    .lineLimit(1)
+                // The whole part from the songbook, scrollable when it runs long.
+                ScrollView {
+                    Text(section.lyrics)
+                        .font(.title3)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .id(section)
+            } else {
+                Text("Lyrics will appear here once the song and part are recognized.")
                     .foregroundStyle(.secondary)
             }
         }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The right side: the current song guess and every candidate with its confidence.
+    private var guessesPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(songHeadline)
+                .font(.largeTitle.bold())
+                .foregroundStyle(model.currentSong == nil ? .secondary : .primary)
+                .lineLimit(3)
+                .minimumScaleFactor(0.6)
+                .textSelection(.enabled)
+            ForEach(model.candidates) { candidate in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(candidate.title).lineLimit(2)
+                        Spacer(minLength: 8)
+                        Text(candidate.score, format: .percent.precision(.fractionLength(0)))
+                            .monospacedDigit()
+                            .frame(width: 44, alignment: .trailing)
+                    }
+                    ProgressView(value: min(candidate.score, 1))
+                }
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var songHeadline: String {
         if let song = model.currentSong { return song.title }
         if model.songCount == 0 { return "No songs imported yet" }
         return model.state == .recording ? "Not sure yet…" : "\(model.songCount) songs ready"
+    }
+
+    /// The language being transcribed; clicking the other one switches to it.
+    private var languageTabs: some View {
+        HStack(spacing: 0) {
+            ForEach(model.tracks.indices, id: \.self) { index in
+                let track = model.tracks[index]
+                Button {
+                    model.selectLanguage(at: index)
+                } label: {
+                    Text(track.name)
+                        .font(.headline)
+                        .foregroundStyle(index == model.selectedLanguage ? .primary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(index == model.selectedLanguage ? Color.accentColor : Color.clear)
+                                .frame(height: 2)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.state != .idle && model.state != .recording)
+            }
+        }
     }
 
     private var controls: some View {
@@ -141,7 +190,6 @@ struct TranscriptView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(track.name).font(.headline).foregroundStyle(.secondary)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(track.chunks) { Text($0.text) }

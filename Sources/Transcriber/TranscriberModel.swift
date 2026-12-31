@@ -35,11 +35,18 @@ final class LanguageTrack: Identifiable {
             .suffix(maxWords).joined(separator: " ")
     }
 
-    func apply(_ update: TranscriptionSession.Update) {
+    /// Returns true when the update brought new words, rather than repeating or clearing the live guess.
+    @discardableResult
+    func apply(_ update: TranscriptionSession.Update) -> Bool {
         if update.isFinal {
+            let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
             settle(update.text)
+            return !text.isEmpty
         } else {
-            live = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text != live else { return false }
+            live = text
+            return !text.isEmpty
         }
     }
 
@@ -76,14 +83,16 @@ final class TranscriberModel {
     private(set) var currentSection: Song.Section?
     private(set) var candidates: [Candidate] = []
 
-    // Apple's model hears one language at a time, so both run side by side.
+    // Apple's model hears one language at a time, so the user picks which one to listen for.
     let tracks = [
         LanguageTrack(name: "English", language: "en", fallback: "en-US"),
         LanguageTrack(name: "Español", language: "es", fallback: "es-US", fastResults: true),
     ]
+    private(set) var selectedLanguage = 0
+    var activeTrack: LanguageTrack { tracks[selectedLanguage] }
 
-    var isEmpty: Bool { tracks.allSatisfy { $0.chunks.isEmpty && $0.live.isEmpty } }
-    var fullText: String { tracks.map { "\($0.name)\n\($0.fullText)" }.joined(separator: "\n\n") }
+    var isEmpty: Bool { activeTrack.chunks.isEmpty && activeTrack.live.isEmpty }
+    var fullText: String { activeTrack.fullText }
 
     private var matcher: SongMatcher?
     private var detector = SongDetector()
@@ -92,6 +101,9 @@ final class TranscriberModel {
     private var microphone: Microphone?
     private var readers: [Task<Void, Never>] = []
     private var searching: Task<Void, Never>?
+    /// Clear the old transcript and song answers after this many seconds with no new words.
+    private static let quietTimeout: TimeInterval = 10
+    private var activity = ActivityTracker(timeout: quietTimeout)
 
     func loadSongs() async {
         do {
@@ -134,6 +146,24 @@ final class TranscriberModel {
     func clear() {
         tracks.forEach { $0.clear() }
         clearDetection()
+        activity.reset()
+    }
+
+    /// Switches the transcription language. While recording, the current session is
+    /// replaced so only the newly chosen language is listened to.
+    func selectLanguage(at index: Int) {
+        guard tracks.indices.contains(index), index != selectedLanguage else { return }
+        switch state {
+        case .idle:
+            selectedLanguage = index
+            clear()
+        case .recording:
+            selectedLanguage = index
+            state = .stopping
+            Task { await switchLanguage() }
+        default:
+            break
+        }
     }
 
     private func start() async {
@@ -145,20 +175,21 @@ final class TranscriberModel {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 throw TranscriptionError.microphoneDenied
             }
-            for track in tracks {
-                let session = try await TranscriptionSession(locale: track.locale, fastResults: track.fastResults) { [weak self] in
-                    await self?.showDownloading()
-                }
-                sessions.append(session)
-                let updates = session.updates
-                readers.append(Task { [weak self] in
-                    do {
-                        for try await update in updates { track.apply(update) }
-                    } catch {
-                        self?.fail(error)
-                    }
-                })
+            let track = activeTrack
+            let session = try await TranscriptionSession(locale: track.locale, fastResults: track.fastResults) { [weak self] in
+                await self?.showDownloading()
             }
+            sessions.append(session)
+            let updates = session.updates
+            readers.append(Task { [weak self] in
+                do {
+                    for try await update in updates {
+                        if track.apply(update) { self?.activity.record() }
+                    }
+                } catch {
+                    self?.fail(error)
+                }
+            })
             let microphone = Microphone(
                 onBuffer: { [sessions] buffer in sessions.forEach { $0.append(buffer) } },
                 onFailure: { [weak self] error in Task { @MainActor in self?.fail(error) } }
@@ -166,10 +197,12 @@ final class TranscriberModel {
             self.microphone = microphone
             try microphone.start()
             state = .recording
+            activity.record()
             searching = Task { [weak self] in
                 while !Task.isCancelled {
                     // Sections change faster than songs, so they're checked twice as often.
                     try? await Task.sleep(for: .seconds(1))
+                    self?.resetIfQuiet()
                     self?.followSection()
                     try? await Task.sleep(for: .seconds(1))
                     await self?.search()
@@ -187,6 +220,19 @@ final class TranscriberModel {
     private func stop() async {
         guard state == .recording else { return }
         state = .stopping
+        await finishRecording()
+        reset()
+    }
+
+    private func switchLanguage() async {
+        await finishRecording()
+        reset()
+        clear()
+        await start()
+    }
+
+    /// Stops the microphone and transcription sessions, waiting for their last words.
+    private func finishRecording() async {
         searching?.cancel()
         microphone?.stop()
         for session in sessions {
@@ -197,20 +243,14 @@ final class TranscriberModel {
                 await session.cancel()
             }
         }
-        for reader in readers { await reader.value }  // Wait for the last words to arrive.
-        reset()
+        for reader in readers { await reader.value }
     }
 
     private func search() async {
         guard let matcher, !matcher.songs.isEmpty else { return }
-        let heard = tracks.map { $0.recentText() }
+        let heard = activeTrack.recentText()
         let matches = await Task.detached {
-            // Whichever language makes sense of the singing gives the higher score.
-            var best: [Int: Double] = [:]
-            for match in heard.flatMap({ matcher.matches(for: $0) }) {
-                best[match.songIndex] = max(best[match.songIndex] ?? 0, match.score)
-            }
-            return best.map { SongMatch(songIndex: $0.key, score: $0.value) }.sorted { $0.score > $1.score }
+            matcher.matches(for: heard)
         }.value
         guard state == .recording else { return }
         detector.update(with: matches, in: matcher)
@@ -230,8 +270,17 @@ final class TranscriberModel {
         if sectionTracker?.songIndex != index { sectionTracker = SectionTracker(songIndex: index, song: song) }
         // The first answer can draw on more words; after that, only the latest matter.
         let words = sectionTracker?.current == nil ? 20 : SectionTracker.recentWords
-        sectionTracker?.update(heard: tracks.map { $0.recentText(seconds: 15, maxWords: words) })
+        sectionTracker?.update(heard: [activeTrack.recentText(seconds: 15, maxWords: words)])
         currentSection = sectionTracker?.current.map { song.sections[$0] }
+    }
+
+    /// A long quiet spell ends the current song: wipe what was heard and start fresh,
+    /// so the next song is matched only from its own words.
+    private func resetIfQuiet() {
+        guard state == .recording, activity.hasTimedOut() else { return }
+        tracks.forEach { $0.clear() }
+        clearDetection()
+        activity.reset()
     }
 
     private func clearDetection() {
@@ -253,6 +302,7 @@ final class TranscriberModel {
         microphone = nil
         readers = []
         searching = nil
+        activity.reset()
         state = .idle
     }
 
