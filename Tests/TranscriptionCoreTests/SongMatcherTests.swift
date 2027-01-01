@@ -77,6 +77,19 @@ final class SongMatcherTests: XCTestCase {
         XCTAssertEqual(SongDetector.clearLeader(matches, in: matcher).map { matcher.songs[$0].title }, "Amazing Grace")
     }
 
+    func testFortyPercentGuessIsChosenImmediately() {
+        let matcher = Fixture.matcher
+        // Shown as 40% in the app; chosen even though the next guess is close.
+        let matches = [SongMatch(songIndex: 0, score: 0.40), SongMatch(songIndex: 1, score: 0.38)]
+        XCTAssertEqual(SongDetector.clearLeader(matches, in: matcher), 0)
+        var detector = SongDetector()
+        detector.update(with: matches, in: matcher)
+        XCTAssertEqual(detector.current, 0)
+        // Just below 40% still needs the usual clear lead and second check.
+        let below = [SongMatch(songIndex: 0, score: 0.39), SongMatch(songIndex: 1, score: 0.38)]
+        XCTAssertNil(SongDetector.clearLeader(below, in: matcher))
+    }
+
     func testDetectorAcceptsLowerScoreWithStrongLead() {
         let matcher = Fixture.matcher
         let matches = [SongMatch(songIndex: 0, score: 0.13), SongMatch(songIndex: 1, score: 0.03)]
@@ -95,7 +108,9 @@ final class SongMatcherTests: XCTestCase {
     func testDetectorConfirmsSwitchesAndForgets() {
         let matcher = Fixture.matcher
         var detector = SongDetector()
-        let first = matcher.matches(for: Fixture.hymns[0].lyrics), second = matcher.matches(for: Fixture.hymns[2].lyrics)
+        // Below 40%, so these go through the usual clear-lead, two-check confirmation.
+        let first = [SongMatch(songIndex: 0, score: 0.25), SongMatch(songIndex: 1, score: 0.05)]
+        let second = [SongMatch(songIndex: 2, score: 0.25), SongMatch(songIndex: 1, score: 0.05)]
         detector.update(with: first, in: matcher)
         XCTAssertNil(detector.current)
         detector.update(with: first, in: matcher)

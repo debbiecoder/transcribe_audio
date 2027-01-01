@@ -167,6 +167,9 @@ public struct SongDetector: Sendable {
     static let minimumScore = 0.15
     /// Crowded singing gives lower scores, so a very clear lead can pass on a bit less.
     static let relaxedScore = 0.12
+    /// A score shown as 40% or more in the app (which rounds to whole percent) is
+    /// confident enough to pick immediately, even without a big lead or a second check.
+    public static let directScore = 0.395
     static let strongLead = 3.0
     static let minimumLead = 2.0
     static let checksToConfirm = 2
@@ -185,11 +188,14 @@ public struct SongDetector: Sendable {
         misses = 0
         streak = leader == candidate ? streak + 1 : 1
         candidate = leader
-        if streak >= Self.checksToConfirm { current = leader }
+        let direct = matches.first.map { $0.songIndex == leader && $0.score >= Self.directScore } ?? false
+        if direct || streak >= Self.checksToConfirm { current = leader }
     }
 
     static func clearLeader(_ matches: [SongMatch], in matcher: SongMatcher) -> Int? {
         guard let best = matches.first else { return nil }
+        // At 40% or more the top guess is chosen straight away, even if another song is close.
+        if best.score >= directScore { return best.songIndex }
         let rival = matches.dropFirst().first { !matcher.areVersions(best.songIndex, $0.songIndex) }
         let lead = rival.map { best.score / max($0.score, 0.0001) } ?? .infinity
         if best.score < minimumScore, !(best.score >= relaxedScore && lead >= strongLead) { return nil }

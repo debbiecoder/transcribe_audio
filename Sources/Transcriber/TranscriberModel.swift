@@ -95,6 +95,10 @@ final class TranscriberModel {
     private var matcher: SongMatcher?
     private var detector = SongDetector()
     private var sectionTracker: SectionTracker?
+    /// Consecutive checks where the identified song's own parts didn't fit. The whole
+    /// songbook is searched again only after a short transition spell.
+    private var sectionMisses = 0
+    private static let sectionGraceChecks = 3
     private var sessions: [TranscriptionSession] = []
     private var microphone: Microphone?
     private var readers: [Task<Void, Never>] = []
@@ -273,10 +277,22 @@ final class TranscriberModel {
             matcher.matches(for: heard)
         }.value
         guard state == .recording else { return }
-        detector.update(with: matches, in: matcher)
         candidates = matches.prefix(4).filter { $0.score >= 0.1 }.map {
             Candidate(id: $0.songIndex, title: matcher.songs[$0.songIndex].title, score: $0.score)
         }
+        // Once a song is known, verse/chorus changes are resolved inside that song.
+        // Leave the whole songbook alone until its own parts stop fitting.
+        let locked = detector.current
+        let clearDirectGuess = matches.first.map { $0.score >= SongDetector.directScore } ?? false
+        let followingLockedSong = locked != nil
+            && sectionTracker?.songIndex == locked
+            && sectionMisses < Self.sectionGraceChecks
+        if followingLockedSong && !clearDirectGuess {
+            if isAutoMode { showAutomaticSong() }
+            return
+        }
+        detector.update(with: matches, in: matcher)
+        if detector.current != locked { sectionMisses = 0 }
         if isAutoMode { showAutomaticSong() }
     }
 
@@ -307,10 +323,18 @@ final class TranscriberModel {
             return
         }
         let song = matcher.songs[index]
-        if sectionTracker?.songIndex != index { sectionTracker = SectionTracker(songIndex: index, song: song) }
+        if sectionTracker?.songIndex != index {
+            sectionTracker = SectionTracker(songIndex: index, song: song)
+            sectionMisses = 0
+        }
         // The first answer can draw on more words; after that, only the latest matter.
         let words = sectionTracker?.current == nil ? 20 : SectionTracker.recentWords
         sectionTracker?.update(heard: [activeTrack.recentText(seconds: 15, maxWords: words)])
+        if sectionTracker?.isConfident == true {
+            sectionMisses = 0
+        } else {
+            sectionMisses += 1
+        }
         if isAutoMode {
             currentSong = song
             currentSongIndex = index
@@ -331,6 +355,7 @@ final class TranscriberModel {
 
     private func clearDetection() {
         sectionTracker = nil
+        sectionMisses = 0
         currentSection = nil
         currentSectionIndex = nil
         detector = SongDetector()

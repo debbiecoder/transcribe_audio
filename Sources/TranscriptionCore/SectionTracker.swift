@@ -13,16 +13,32 @@ public struct SectionTracker: Sendable {
     static let minimumLead = 1.4
     /// Enough matching weight that a stray phonetic coincidence can't name a section.
     static let minimumEvidence = 8.0
+    /// How much the expected next part is favored when scores are close. Songs normally
+    /// alternate verse and chorus, so a tie at a change should move to that part.
+    static let expectedNextBonus = 1.5
 
     public let songIndex: Int
     public private(set) var current: Int?
+    /// True when the latest words actually fit this song's parts with enough evidence.
+    public private(set) var isConfident = false
+    /// False when `current` was moved forward as a guess and hasn't matched yet.
+    private var currentIsConfirmed = false
     private let sections: [Set<UInt64>]
+    private let kinds: [Kind]
     private let sectionsContaining: [UInt64: Int]
+
+    private enum Kind {
+        case verse, preChorus, chorus, other
+    }
 
     public init(songIndex: Int, song: Song) {
         self.songIndex = songIndex
         sections = song.sections.map { SongMatcher.features(of: $0.lyrics) }
-        if sections.count == 1 { current = 0 }  // Nothing to tell apart.
+        kinds = song.sections.map { Self.kind(of: $0.label) }
+        if sections.count == 1 {  // Nothing to tell apart.
+            current = 0
+            currentIsConfirmed = true
+        }
         sectionsContaining = sections.reduce(into: [:]) { counts, section in
             for feature in section { counts[feature, default: 0] += 1 }
         }
@@ -31,15 +47,106 @@ public struct SectionTracker: Sendable {
     /// `heard` holds the latest words from each language's transcript.
     public mutating func update(heard: [String]) {
         guard let result = heard.map(scores(for:)).max(by: { ($0.scores.max() ?? 0) < ($1.scores.max() ?? 0) }),
-              let best = result.scores.max(),
-              result.evidence >= Self.minimumEvidence,
-              best >= (current == nil ? Self.minimumFirstScore : Self.minimumScore) else { return }
-        let scores = result.scores
-        // Stay unless another section fits clearly better.
-        if let current, scores[current] * Self.minimumLead >= best { return }
-        // Of sections that fit equally well, songs usually move on to the next one.
-        let tied = scores.indices.filter { scores[$0] >= best * 0.999 }
-        current = tied.first { $0 > (current ?? -1) } ?? tied.first
+              let rawBest = result.scores.max(),
+              let rawBestIndex = result.scores.indices.max(by: { result.scores[$0] < result.scores[$1] }) else {
+            isConfident = false
+            return
+        }
+        let raw = result.scores
+        guard result.evidence >= Self.minimumEvidence else {
+            isConfident = false
+            return
+        }
+        isConfident = rawBest >= (current == nil ? Self.minimumFirstScore : Self.minimumScore)
+
+        // First confident words of a song pick the part that fits best.
+        guard let currentIndex = current else {
+            guard isConfident else { return }
+            current = rawBestIndex
+            currentIsConfirmed = true
+            return
+        }
+
+        // A part we moved to as a guess stays until the words fit another part better.
+        guard currentIsConfirmed else {
+            guard isConfident else { return }
+            if rawBestIndex != currentIndex, rawBest > raw[currentIndex] * 1.1 {
+                current = rawBestIndex
+                currentIsConfirmed = true
+            } else if raw[currentIndex] >= rawBest * 0.999 {
+                currentIsConfirmed = true
+            }
+            return
+        }
+
+        // The current part still fits: stay on it.
+        var adjusted = raw
+        let expected = expectedNext(after: currentIndex)
+        if let expected, adjusted.indices.contains(expected), expected != currentIndex {
+            adjusted[expected] *= Self.expectedNextBonus
+        }
+        let bestAdjusted = adjusted.max() ?? 0
+        if raw[currentIndex] >= Self.minimumScore, raw[currentIndex] * Self.minimumLead >= bestAdjusted {
+            return
+        }
+
+        // The song has moved on. Go to the next expected part first, unless the words
+        // already fit a different part clearly better; later lines will correct a wrong guess.
+        let target: Int
+        if let expected, adjusted.indices.contains(expected) {
+            if rawBest > 0 {
+                target = adjusted.indices.max(by: { adjusted[$0] < adjusted[$1] }) ?? expected
+            } else {
+                target = expected
+            }
+        } else if isConfident {
+            target = rawBestIndex
+        } else {
+            return
+        }
+        current = target
+        currentIsConfirmed = isConfident && raw[target] >= rawBest * 0.999
+    }
+
+    /// The section a songbook normally sings after `index`: verse → chorus,
+    /// chorus → next verse. Falls back to the following section in book order.
+    func expectedNext(after index: Int) -> Int? {
+        guard kinds.indices.contains(index) else { return nil }
+        switch kinds[index] {
+        case .verse:
+            if let pre = nextIndex(after: index, where: { kinds[$0] == .preChorus }) { return pre }
+            if let chorus = nextIndex(after: index, where: { kinds[$0] == .chorus })
+                ?? kinds.firstIndex(where: { $0 == .chorus }) { return chorus }
+        case .preChorus:
+            if let chorus = nextIndex(after: index, where: { kinds[$0] == .chorus })
+                ?? kinds.firstIndex(where: { $0 == .chorus }) { return chorus }
+        case .chorus:
+            if let verse = nextIndex(after: index, where: { kinds[$0] == .verse })
+                ?? kinds.firstIndex(where: { $0 == .verse }) { return verse }
+        case .other:
+            break
+        }
+        let following = index + 1
+        return following < kinds.count ? following : nil
+    }
+
+    private func nextIndex(after index: Int, where matches: (Int) -> Bool) -> Int? {
+        guard index + 1 < kinds.count else { return nil }
+        return ((index + 1)..<kinds.count).first(where: matches)
+    }
+
+    private static func kind(of label: String?) -> Kind {
+        let label = (label ?? "").lowercased()
+        if label.contains("pre-chorus") || label.contains("prechorus") || label.contains("precoro") {
+            return .preChorus
+        }
+        if label.contains("chorus") || label.contains("coro") || label.contains("estribillo") {
+            return .chorus
+        }
+        if label.contains("verse") || label.contains("verso") || label.contains("estrofa") {
+            return .verse
+        }
+        return .other
     }
 
     private func scores(for heard: String) -> (scores: [Double], evidence: Double) {

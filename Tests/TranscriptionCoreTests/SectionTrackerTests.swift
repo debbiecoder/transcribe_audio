@@ -26,6 +26,47 @@ final class SectionTrackerTests: XCTestCase {
         XCTAssertEqual(hear("my chains are gone I been set free"), 1)  // Back to the chorus.
     }
 
+    func testVerseChorusPatternPrefersExpectedNextPart() {
+        let song = Song(title: "Pattern", sections: [
+            .init(label: "Verse 1", lyrics: "alpha beta gamma delta"),
+            .init(label: "Chorus", lyrics: "echo foxtrot golf hotel"),
+            .init(label: "Verse 2", lyrics: "echo foxtrot india juliet"),
+        ])
+        var tracker = SectionTracker(songIndex: 0, song: song)
+        func hear(_ text: String) -> Int? {
+            tracker.update(heard: [text])
+            return tracker.current
+        }
+        XCTAssertEqual(hear("alpha beta gamma delta"), 0)
+        XCTAssertTrue(tracker.isConfident)
+        // Both the chorus and Verse 2 fit equally; after a verse the chorus wins.
+        XCTAssertEqual(hear("echo foxtrot"), 1)
+        XCTAssertEqual(hear("echo foxtrot india juliet"), 2)
+        // After Verse 2, the song goes back to the chorus.
+        XCTAssertEqual(hear("echo foxtrot golf hotel"), 1)
+        XCTAssertEqual(hear("unrelated words only here"), 1)  // Unclear words don't lose the place.
+        XCTAssertFalse(tracker.isConfident)
+    }
+
+    func testUnexpectedNextPartReplacesWrongExpectedGuess() {
+        let song = Song(title: "Pattern", sections: [
+            .init(label: "Verse 1", lyrics: "alpha beta gamma delta"),
+            .init(label: "Chorus", lyrics: "echo foxtrot golf hotel"),
+            .init(label: "Verse 2", lyrics: "echo foxtrot india juliet"),
+            .init(label: "Verse 3", lyrics: "alpha beta kilo lima"),
+        ])
+        var tracker = SectionTracker(songIndex: 0, song: song)
+        func hear(_ text: String) -> Int? {
+            tracker.update(heard: [text])
+            return tracker.current
+        }
+        XCTAssertEqual(hear("alpha beta gamma delta"), 0)
+        XCTAssertEqual(hear("echo foxtrot golf hotel"), 1)
+        // The expected next part is Verse 2, but the words actually fit Verse 3.
+        XCTAssertEqual(hear("alpha beta kilo lima"), 3)
+        XCTAssertTrue(tracker.isConfident)
+    }
+
     func testNoisySingingStillFollowsSections() {
         var tracker = SectionTracker(songIndex: 0, song: song)
         func hear(_ text: String) -> Int? {
