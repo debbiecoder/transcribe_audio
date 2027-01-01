@@ -34,7 +34,10 @@ struct ContentView: View {
             controls
         }
         .frame(minWidth: 620, minHeight: 480)
-        .task { await model.loadSongs() }
+        .task {
+            model.startWebMirror()
+            await model.loadSongs()
+        }
         .fileImporter(isPresented: $isChoosingFile, allowedContentTypes: [.pdf]) { result in
             if case .success(let url) = result { Task { await model.importSongs(from: url) } }
         }
@@ -79,7 +82,7 @@ struct ContentView: View {
     private func songLyrics(_ song: Song) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
                     ForEach(song.sections.indices, id: \.self) { index in
                         let section = song.sections[index]
                         let selected = model.currentSectionIndex == index
@@ -101,15 +104,14 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .onChange(of: model.currentSongIndex) { _, _ in
-                guard !song.sections.isEmpty else { return }
-                proxy.scrollTo(0, anchor: .top)
-            }
             .onChange(of: model.currentSectionIndex) { _, index in
                 guard model.isAutoMode, let index else { return }
                 withAnimation { proxy.scrollTo(index, anchor: .center) }
             }
         }
+        // A new song always starts at the top instead of inheriting the previous
+        // song's scroll offset (which could leave a short song scrolled out of view).
+        .id(model.currentSongIndex)
     }
 
     private func sectionBlock(_ section: Song.Section, selected: Bool) -> some View {
@@ -157,6 +159,14 @@ struct ContentView: View {
                 candidateRow(candidate)
             }
             Spacer(minLength: 0)
+            HStack {
+                Spacer()
+                Text(nextPartText)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("The part normally sung next")
+            }
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -185,6 +195,10 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .disabled(model.isAutoMode)
         .help(model.isAutoMode ? "Turn off Auto-mode to choose a guess" : "Show this song's full lyrics")
+    }
+
+    private var nextPartText: String {
+        "Next: \(model.nextSectionHeading ?? "—")"
     }
 
     private var songHeadline: String {

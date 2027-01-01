@@ -92,6 +92,13 @@ final class TranscriberModel {
     var isEmpty: Bool { activeTrack.chunks.isEmpty && activeTrack.live.isEmpty }
     var fullText: String { activeTrack.fullText }
 
+    /// The part normally sung after the highlighted one, shown in the corner.
+    var nextSectionHeading: String? {
+        guard let song = currentSong, let index = currentSectionIndex else { return nil }
+        return SectionTracker.expectedNextHeading(in: song, after: index)
+    }
+
+    private var webMirror: NativeWebMirror?
     private var matcher: SongMatcher?
     private var detector = SongDetector()
     private var sectionTracker: SectionTracker?
@@ -105,6 +112,18 @@ final class TranscriberModel {
     private var searching: Task<Void, Never>?
     /// Clear the old transcript and song answers after this many seconds of microphone silence.
     private static let quietTimeout: TimeInterval = 10
+
+    /// Starts the local web UI that mirrors this app's live state.
+    func startWebMirror() {
+        guard webMirror == nil else { return }
+        let mirror = NativeWebMirror(model: self)
+        do {
+            try mirror.start()
+            webMirror = mirror
+        } catch {
+            fputs("Could not start web mirror: \(error.localizedDescription)\n", stderr)
+        }
+    }
 
     func loadSongs() async {
         do {

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transcriber</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="window">
+    <div class="main">
+      <div class="lyrics-column">
+        <section class="lyrics-panel" id="lyricsPanel" aria-label="Lyrics"></section>
+        <div class="divider"></div>
+        <section class="transcript-section" aria-label="Transcript">
+          <div class="language-tabs" id="languageTabs"></div>
+          <div class="divider"></div>
+          <div class="transcript-view" id="transcriptView"></div>
+        </section>
+      </div>
+      <div class="divider vertical"></div>
+      <aside class="guesses-panel" aria-label="Song guesses">
+        <label class="auto-row" for="autoMode">
+          <input type="checkbox" id="autoMode" class="switch-input">
+          <span class="switch" aria-hidden="true"></span>
+          <span class="auto-label">Auto-mode</span>
+        </label>
+        <h1 class="song-headline" id="songHeadline">Loading songs…</h1>
+        <div class="candidates" id="candidates"></div>
+        <div class="next-part" id="nextPart">Next: —</div>
+      </aside>
+    </div>
+
+    <div class="error-bar hidden" id="errorBar">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3 2.7 19.5A1.4 1.4 0 0 0 4 21.6h16a1.4 1.4 0 0 0 1.3-2.1L12 3Z" fill="currentColor"/>
+        <rect x="11" y="9" width="2" height="6" rx="1" fill="#fff"/>
+        <circle cx="12" cy="17.5" r="1.2" fill="#fff"/>
+      </svg>
+      <span id="errorText"></span>
+    </div>
+
+    <div class="divider"></div>
+    <footer class="controls">
+      <button class="button prominent" id="recordButton" title="Record / Stop (R)">
+        <span class="button-icon" id="recordIcon"></span>
+        <span id="recordLabel">Record</span>
+      </button>
+
+      <div class="status hidden" id="statusWrap">
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="statusText"></span>
+      </div>
+
+      <div class="spacer"></div>
+
+      <button class="button" id="importButton">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="6.5" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          <circle cx="16.5" cy="16" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M4 9h11M4 13h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        <span>Import Songs…</span>
+      </button>
+      <input type="file" id="fileInput" accept="application/pdf,.pdf" hidden>
+
+      <button class="button" id="copyButton">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="8" y="8" width="11" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-8A1.5 1.5 0 0 0 5 5.5v10A1.5 1.5 0 0 0 6.5 17H8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        </svg>
+        <span>Copy</span>
+      </button>
+
+      <button class="button" id="clearButton">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M6.5 7l.8 12h9.4l.8-12M10 11v4.5M14 11v4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Clear</span>
+      </button>
+    </footer>
+  </div>
+
+  <div class="disconnected hidden" id="disconnected">Reconnecting to server…</div>
+  <script src="/app.js"></script>
+</body>
+</html>

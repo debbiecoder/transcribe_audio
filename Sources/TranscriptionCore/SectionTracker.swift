@@ -111,28 +111,52 @@ public struct SectionTracker: Sendable {
     /// The section a songbook normally sings after `index`: verse → chorus,
     /// chorus → next verse. Falls back to the following section in book order.
     func expectedNext(after index: Int) -> Int? {
+        Self.expectedNextIndex(kinds: kinds, after: index)
+    }
+
+    /// The same expected order as `expectedNext(after:)`, for any displayed song.
+    public static func expectedNextIndex(in song: Song, after index: Int) -> Int? {
+        expectedNextIndex(kinds: song.sections.map { kind(of: $0.label) }, after: index)
+    }
+
+    /// Display label of the part expected after `index`, such as "Chorus" or "Verse 2".
+    public static func expectedNextHeading(in song: Song, after index: Int) -> String? {
+        guard let next = expectedNextIndex(in: song, after: index) else { return nil }
+        let section = song.sections[next]
+        let heading = [section.label, section.version].compactMap { $0 }.joined(separator: " · ")
+        return heading.isEmpty ? "Part \(next + 1)" : heading
+    }
+
+    private static func expectedNextIndex(kinds: [Kind], after index: Int) -> Int? {
         guard kinds.indices.contains(index) else { return nil }
         switch kinds[index] {
         case .verse:
-            if let pre = nextIndex(after: index, where: { kinds[$0] == .preChorus }) { return pre }
-            if let chorus = nextIndex(after: index, where: { kinds[$0] == .chorus })
+            if let pre = nextIndex(after: index, in: kinds, where: { $0 == .preChorus }) { return pre }
+            if let chorus = nextIndex(after: index, in: kinds, where: { $0 == .chorus })
                 ?? kinds.firstIndex(where: { $0 == .chorus }) { return chorus }
         case .preChorus:
-            if let chorus = nextIndex(after: index, where: { kinds[$0] == .chorus })
+            if let chorus = nextIndex(after: index, in: kinds, where: { $0 == .chorus })
                 ?? kinds.firstIndex(where: { $0 == .chorus }) { return chorus }
         case .chorus:
-            if let verse = nextIndex(after: index, where: { kinds[$0] == .verse })
+            if let verse = nextIndex(after: index, in: kinds, where: { $0 == .verse })
                 ?? kinds.firstIndex(where: { $0 == .verse }) { return verse }
         case .other:
             break
         }
         let following = index + 1
-        return following < kinds.count ? following : nil
+        if following < kinds.count { return following }
+        // A verse-only song starts over at Verse 1 after its last verse.
+        if kinds[index] == .verse,
+           let firstVerse = kinds.firstIndex(where: { $0 == .verse }),
+           firstVerse != index {
+            return firstVerse
+        }
+        return nil
     }
 
-    private func nextIndex(after index: Int, where matches: (Int) -> Bool) -> Int? {
+    private static func nextIndex(after index: Int, in kinds: [Kind], where matches: (Kind) -> Bool) -> Int? {
         guard index + 1 < kinds.count else { return nil }
-        return ((index + 1)..<kinds.count).first(where: matches)
+        return ((index + 1)..<kinds.count).first(where: { matches(kinds[$0]) })
     }
 
     private static func kind(of label: String?) -> Kind {

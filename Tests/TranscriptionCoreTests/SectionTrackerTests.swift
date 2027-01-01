@@ -26,6 +26,30 @@ final class SectionTrackerTests: XCTestCase {
         XCTAssertEqual(hear("my chains are gone I been set free"), 1)  // Back to the chorus.
     }
 
+    func testExpectedNextHeadingForDisplayedSong() {
+        let song = Song(title: "Pattern", sections: [
+            .init(label: "Verse 1", lyrics: "alpha"),
+            .init(label: "Chorus", lyrics: "beta"),
+            .init(label: "Verse 2", lyrics: "gamma"),
+        ])
+        XCTAssertEqual(SectionTracker.expectedNextHeading(in: song, after: 0), "Chorus")
+        XCTAssertEqual(SectionTracker.expectedNextHeading(in: song, after: 1), "Verse 2")
+        XCTAssertEqual(SectionTracker.expectedNextHeading(in: song, after: 2), "Chorus")
+        let single = Song(title: "One part", lyrics: "la")
+        XCTAssertNil(SectionTracker.expectedNextHeading(in: single, after: 0))
+
+        // Verse-only songs wrap from their last verse back to Verse 1.
+        let verses = Song(title: "Verses", sections: [
+            .init(label: "Verse 1", lyrics: "one"),
+            .init(label: "Verse 2", lyrics: "two"),
+            .init(label: "Verse 3", lyrics: "three"),
+        ])
+        XCTAssertEqual(SectionTracker.expectedNextHeading(in: verses, after: 0), "Verse 2")
+        XCTAssertEqual(SectionTracker.expectedNextHeading(in: verses, after: 2), "Verse 1")
+        let oneVerse = Song(title: "One verse", sections: [.init(label: "Verse 1", lyrics: "one")])
+        XCTAssertNil(SectionTracker.expectedNextHeading(in: oneVerse, after: 0))
+    }
+
     func testVerseChorusPatternPrefersExpectedNextPart() {
         let song = Song(title: "Pattern", sections: [
             .init(label: "Verse 1", lyrics: "alpha beta gamma delta"),

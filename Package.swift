@@ -6,7 +6,19 @@ let package = Package(
     platforms: [.macOS(.v26)],
     targets: [
         .target(name: "TranscriptionCore"),
-        .executableTarget(name: "Transcriber", dependencies: ["TranscriptionCore"]),
+        .target(
+            name: "TranscriberWebCore",
+            dependencies: ["TranscriptionCore"],
+            resources: [.copy("web")]
+        ),
+        .executableTarget(
+            name: "Transcriber",
+            dependencies: ["TranscriptionCore", "TranscriberWebCore"]
+        ),
+        .executableTarget(
+            name: "TranscriberWeb",
+            dependencies: ["TranscriptionCore", "TranscriberWebCore"]
+        ),
         .testTarget(name: "TranscriptionCoreTests", dependencies: ["TranscriptionCore"]),
     ],
     swiftLanguageModes: [.v5]
