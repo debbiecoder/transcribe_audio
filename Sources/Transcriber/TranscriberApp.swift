@@ -254,6 +254,15 @@ struct ContentView: View {
                 Text(status).foregroundStyle(.secondary)
             }
             Spacer()
+            if let address = model.webServerAddress {
+                Text("Web: \(address)")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .textSelection(.enabled)
+                    .help("Address of the local web UI")
+            }
             Button("Import Songs…", systemImage: "music.note.list") { isChoosingFile = true }
                 .disabled(model.state != .idle || model.isImporting)
             Button("Copy", systemImage: "doc.on.doc") {

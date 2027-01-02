@@ -491,6 +491,14 @@ body {
   height: 15px;
 }
 
+.server-address {
+  color: var(--secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: text;
+}
+
 .status {
   display: inline-flex;
   align-items: center;

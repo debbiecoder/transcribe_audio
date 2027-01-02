@@ -80,6 +80,8 @@ final class TranscriberModel {
     /// When on, the app follows the song and section by itself. When off, the user picks
     /// a guess and the part that is currently playing.
     private(set) var isAutoMode = true
+    /// LAN address of the local web UI, such as "192.168.1.20:8080".
+    private(set) var webServerAddress: String?
 
     // Apple's model hears one language at a time, so the user picks which one to listen for.
     let tracks = [
@@ -95,7 +97,8 @@ final class TranscriberModel {
     /// The part normally sung after the highlighted one, shown in the corner.
     var nextSectionHeading: String? {
         guard let song = currentSong, let index = currentSectionIndex else { return nil }
-        return SectionTracker.expectedNextHeading(in: song, after: index)
+        let lastVerse = sectionTracker?.songIndex == currentSongIndex ? sectionTracker?.lastVerseIndex : nil
+        return SectionTracker.expectedNextHeading(in: song, after: index, lastVerse: lastVerse)
     }
 
     private var webMirror: NativeWebMirror?
@@ -120,6 +123,7 @@ final class TranscriberModel {
         do {
             try mirror.start()
             webMirror = mirror
+            webServerAddress = mirror.address
         } catch {
             fputs("Could not start web mirror: \(error.localizedDescription)\n", stderr)
         }
@@ -300,12 +304,16 @@ final class TranscriberModel {
             Candidate(id: $0.songIndex, title: matcher.songs[$0.songIndex].title, score: $0.score)
         }
         // Once a song is known, verse/chorus changes are resolved inside that song.
-        // Leave the whole songbook alone until its own parts stop fitting.
+        // Leave the whole songbook alone until its own parts stop fitting. While the
+        // current part's lyrics still match, never let another song take over, even
+        // if it has a very high guess.
         let locked = detector.current
-        let clearDirectGuess = matches.first.map { $0.score >= SongDetector.directScore } ?? false
-        let followingLockedSong = locked != nil
-            && sectionTracker?.songIndex == locked
-            && sectionMisses < Self.sectionGraceChecks
+        let lockedTracker = locked != nil && sectionTracker?.songIndex == locked
+        let lockedPartMatches = lockedTracker && sectionTracker?.currentPartMatches == true
+        let clearDirectGuess = !lockedPartMatches
+            && (matches.first.map { $0.score >= SongDetector.directScore } ?? false)
+        let followingLockedSong = lockedTracker
+            && (sectionMisses < Self.sectionGraceChecks || lockedPartMatches)
         if followingLockedSong && !clearDirectGuess {
             if isAutoMode { showAutomaticSong() }
             return
@@ -349,7 +357,7 @@ final class TranscriberModel {
         // The first answer can draw on more words; after that, only the latest matter.
         let words = sectionTracker?.current == nil ? 20 : SectionTracker.recentWords
         sectionTracker?.update(heard: [activeTrack.recentText(seconds: 15, maxWords: words)])
-        if sectionTracker?.isConfident == true {
+        if sectionTracker?.isConfident == true || sectionTracker?.currentPartMatches == true {
             sectionMisses = 0
         } else {
             sectionMisses += 1

@@ -44,6 +44,8 @@ public struct WebSnapshot: Codable, Sendable {
     public let fullText: String
     public let isEmpty: Bool
     public let status: String?
+    /// LAN address of the running web server, such as "192.168.1.20:8080".
+    public let serverAddress: String?
     /// True when the page is watching the native Mac app rather than using its own mic.
     public let mirror: Bool
 
@@ -63,6 +65,7 @@ public struct WebSnapshot: Codable, Sendable {
         fullText: String,
         isEmpty: Bool,
         status: String?,
+        serverAddress: String?,
         mirror: Bool
     ) {
         self.state = state
@@ -80,6 +83,7 @@ public struct WebSnapshot: Codable, Sendable {
         self.fullText = fullText
         self.isEmpty = isEmpty
         self.status = status
+        self.serverAddress = serverAddress
         self.mirror = mirror
     }
 

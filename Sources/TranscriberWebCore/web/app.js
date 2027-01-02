@@ -23,6 +23,7 @@ const els = {
   recordLabel: document.getElementById("recordLabel"),
   statusWrap: document.getElementById("statusWrap"),
   statusText: document.getElementById("statusText"),
+  serverAddress: document.getElementById("serverAddress"),
   importButton: document.getElementById("importButton"),
   fileInput: document.getElementById("fileInput"),
   copyButton: document.getElementById("copyButton"),
@@ -334,6 +335,13 @@ function render() {
     els.statusWrap.classList.remove("hidden");
   } else {
     els.statusWrap.classList.add("hidden");
+  }
+
+  if (s.serverAddress) {
+    els.serverAddress.textContent = `Web: ${s.serverAddress}`;
+    els.serverAddress.classList.remove("hidden");
+  } else {
+    els.serverAddress.classList.add("hidden");
   }
 
   els.importButton.disabled = s.state !== "idle" || s.isImporting;

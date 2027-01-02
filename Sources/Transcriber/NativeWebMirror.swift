@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import TranscriberWebCore
 import TranscriptionCore
@@ -20,6 +21,63 @@ final class NativeWebMirror: WebSessionHandler {
     init(model: TranscriberModel, port: UInt16? = nil) {
         self.model = model
         self.server = WebServer(port: port ?? Self.configuredPort)
+    }
+
+    /// LAN address other devices can use to reach the web UI.
+    var address: String {
+        "\(Self.localIPv4Address() ?? "127.0.0.1"):\(server.port)"
+    }
+
+    private static func localIPv4Address() -> String? {
+        // Prefer the address of the interface used for the default route.
+        let sock = socket(AF_INET, SOCK_DGRAM, 0)
+        if sock >= 0 {
+            defer { close(sock) }
+            var target = sockaddr_in()
+            target.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            target.sin_family = sa_family_t(AF_INET)
+            target.sin_port = in_port_t(80).bigEndian
+            inet_pton(AF_INET, "8.8.8.8", &target.sin_addr)
+            let connected = withUnsafePointer(to: &target) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if connected == 0 {
+                var local = sockaddr_in()
+                var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let named = withUnsafeMutablePointer(to: &local) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        getsockname(sock, $0, &length)
+                    }
+                }
+                if named == 0 {
+                    var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    inet_ntop(AF_INET, &local.sin_addr, &buffer, socklen_t(buffer.count))
+                    let ip = String(cString: buffer)
+                    if !ip.isEmpty, !ip.hasPrefix("127.") { return ip }
+                }
+            }
+        }
+        // Fallback: first active non-loopback IPv4 interface.
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return nil }
+        defer { freeifaddrs(head) }
+        var fallback: String?
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let flags = Int32(ptr.pointee.ifa_flags)
+            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
+                  let addr = ptr.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: host)
+            if ip.hasPrefix("169.254.") { continue }
+            let name = String(cString: ptr.pointee.ifa_name)
+            if name == "en0" { return ip }
+            if fallback == nil { fallback = ip }
+        }
+        return fallback
     }
 
     func start() throws {
@@ -62,6 +120,7 @@ final class NativeWebMirror: WebSessionHandler {
             fullText: model.fullText,
             isEmpty: model.isEmpty,
             status: status,
+            serverAddress: address,
             mirror: true
         )
         return snapshot.jsonString()

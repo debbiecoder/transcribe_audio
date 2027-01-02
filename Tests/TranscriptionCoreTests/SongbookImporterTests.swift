@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import TranscriptionCore
 
@@ -44,6 +45,47 @@ final class SongbookImporterTests: XCTestCase {
             .init(label: "Verse 1", version: "EN PECADO YO VAGABA", lyrics: "En pecado yo vagaba"),
             .init(label: "Chorus", version: "EN PECADO YO VAGABA", lyrics: "Y yo sé, sí, yo sé"),
         ])])
+    }
+
+    func testChordFontRunsAreRemovedFromLyrics() {
+        let lyric = NSFont(name: "TimesNewRomanPSMT", size: 10)!
+        let chord = NSFont(name: "TimesNewRomanPS-BoldMT", size: 8)!
+        let bold = NSFont(name: "TimesNewRomanPS-BoldMT", size: 10)!
+        let sample = NSMutableAttributedString()
+        func append(_ text: String, _ font: NSFont) {
+            sample.append(NSAttributedString(string: text, attributes: [.font: font]))
+        }
+        let annotation = NSFont(name: "TimesNewRomanPSMT", size: 8)!
+        append("1", bold)
+        append(". By faith we see the hand ", lyric)
+        append("A - Amaj7 - D/A", chord)
+        append("\nA - D/A\n", chord)
+        append("We will fix our eyes on Him, ", lyric)
+        append("A E", chord)
+        append(" (if going to the verse:", annotation)
+        append("\nOf a holy city built by God's own hand, A place where peace", lyric)
+        let lines = SongbookImporter.lines(in: sample)
+        XCTAssertEqual(lines.map(\.text), [
+            "1. By faith we see the hand",
+            "We will fix our eyes on Him,",
+            "Of a holy city built by God's own hand, A place where peace",
+        ])
+        XCTAssertEqual(lines.map(\.isBold), [true, false, false])
+    }
+
+    func testBareNextNumberWaitsForItsTitle() {
+        let songs = SongbookImporter.parse([
+            line("21. FIRST SONG", bold: true), line("First lyric"),
+            line("22.", bold: true), line("Second lyric"),
+            line("SECOND SONG", bold: true), line("More second lyric"),
+            line("23. THIRD SONG", bold: true), line("Third lyric"),
+            line("x"),
+        ])
+        XCTAssertEqual(songs, [
+            Song(title: "21. FIRST SONG", sections: [.init(label: "Verse 1", lyrics: "First lyric\nSecond lyric")]),
+            Song(title: "22. SECOND SONG", sections: [.init(label: "Verse 1", lyrics: "More second lyric")]),
+            Song(title: "23. THIRD SONG", sections: [.init(label: "Verse 1", lyrics: "Third lyric")]),
+        ])
     }
 
     func testSongWithoutLabelsIsVerse1() {

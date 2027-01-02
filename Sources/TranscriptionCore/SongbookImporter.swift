@@ -38,29 +38,120 @@ public enum SongbookImporter {
 
     static func lines(on page: PDFPage) -> [Line] {
         let box = page.bounds(for: .cropBox)
-        let (left, right) = box.divided(atDistance: box.width / 2, from: .minXEdge)
-        return [left, right].flatMap { column -> [Line] in
-            guard let text = page.selection(for: column)?.attributedString else { return [] }
-            return lines(in: text)
+        let half = box.midX
+        // Read each column from top to bottom by position: the PDF's text stream
+        // can list a later song's title before the lines continuing the previous
+        // song at the top of the next column.
+        var rows: [(column: Int, y: CGFloat, x: CGFloat, maxX: CGFloat, text: NSAttributedString)] = []
+        for selection in page.selection(for: box)?.selectionsByLine() ?? [] {
+            guard let text = selection.attributedString else { continue }
+            let bounds = selection.bounds(for: page)
+            rows.append((
+                column: bounds.midX < half ? 0 : 1,
+                y: bounds.midY,
+                x: bounds.minX,
+                maxX: bounds.maxX,
+                text: text
+            ))
         }
+        rows.sort { a, b in
+            if a.column != b.column { return a.column < b.column }
+            if a.y != b.y { return a.y > b.y }
+            return a.x < b.x
+        }
+        var result: [Line] = []
+        var index = 0
+        while index < rows.count {
+            let column = rows[index].column
+            let y = rows[index].y
+            var row = [rows[index]]
+            var next = index + 1
+            while next < rows.count, rows[next].column == column, abs(rows[next].y - y) <= 2 {
+                row.append(rows[next])
+                next += 1
+            }
+            // Pieces close together on the same baseline are one lyric line (PDFKit
+            // sometimes splits them at gaps), while distant things like a "2x" repeat
+            // mark stay on their own line to be filtered out.
+            var cluster: [NSAttributedString] = []
+            var clusterEnd: CGFloat = -.greatestFiniteMagnitude
+            var clusterIsRepeatMark = false
+            func flushCluster() {
+                guard !cluster.isEmpty else { return }
+                let combined = NSMutableAttributedString()
+                var previous: NSAttributedString?
+                for text in cluster {
+                    if let previous {
+                        let left = String(previous.string.suffix(1))
+                        let right = String(text.string.prefix(1))
+                        if let l = left.first, let r = right.first,
+                           !l.isWhitespace, !r.isWhitespace,
+                           !"“\"'‘([{".contains(l), !".,;:!?)]}”’'".contains(r) {
+                            combined.append(NSAttributedString(string: " "))
+                        }
+                    }
+                    combined.append(text)
+                    previous = text
+                }
+                result.append(contentsOf: lines(in: combined))
+            }
+            for item in row.sorted(by: { $0.x < $1.x }) {
+                let trimmed = item.text.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isRepeatMark = trimmed.wholeMatch(of: #/\d+\s?[xX]/#) != nil
+                if cluster.isEmpty {
+                    cluster = [item.text]
+                    clusterEnd = item.maxX
+                    clusterIsRepeatMark = isRepeatMark
+                } else if isRepeatMark || clusterIsRepeatMark || item.x - clusterEnd > 20 {
+                    flushCluster()
+                    cluster = [item.text]
+                    clusterEnd = item.maxX
+                    clusterIsRepeatMark = isRepeatMark
+                } else {
+                    cluster.append(item.text)
+                    clusterEnd = max(clusterEnd, item.maxX)
+                }
+            }
+            flushCluster()
+            index = next
+        }
+        return result
     }
 
-    private static func lines(in text: NSAttributedString) -> [Line] {
+    static func lines(in text: NSAttributedString) -> [Line] {
         let string = text.string as NSString
         var result: [Line] = []
         string.enumerateSubstrings(in: NSRange(location: 0, length: string.length), options: .byLines) { line, range, _, _ in
-            guard let line, let start = line.firstIndex(where: { !$0.isWhitespace }) else { return }
-            let offset = line[..<start].utf16.count
-            let font = text.attribute(.font, at: range.location + offset, effectiveRange: nil) as? NSFont
-            let name = font?.fontName ?? ""
+            guard line != nil else { return }
+            // Chord symbols, repeat directions and credits are in a smaller font and sit
+            // above or beside the lyrics on the same extracted line. Drop those runs so
+            // chords like "A" aren't mistaken for sung words.
+            var kept = ""
+            var firstFont: NSFont?
+            text.enumerateAttributes(in: range) { attributes, runRange, _ in
+                let font = attributes[.font] as? NSFont
+                if let font, isSmallAnnotation(font) { return }
+                let piece = string.substring(with: runRange)
+                kept += piece
+                if firstFont == nil, piece.contains(where: { !$0.isWhitespace }) {
+                    firstFont = font
+                }
+            }
+            let trimmed = kept.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return }
+            let name = firstFont?.fontName ?? ""
             result.append(Line(
-                text: line.trimmingCharacters(in: .whitespaces),
+                text: trimmed,
                 isBold: name.contains("Bold"),
                 isItalic: name.contains("Italic"),
-                size: Double(font?.pointSize ?? 0)
+                size: Double(firstFont?.pointSize ?? 0)
             ))
         }
         return result
+    }
+
+    private static func isSmallAnnotation(_ font: NSFont) -> Bool {
+        font.pointSize > 0 && font.pointSize < 9
     }
 
     static func parse(_ lines: [Line]) -> [Song] {
@@ -99,12 +190,12 @@ public enum SongbookImporter {
                 if name.isEmpty || isChords(name) {
                     // Verses are numbered too, so a bare number only counts if it's the next song's.
                     if line.isBold, found == number + 1, found > 20 {
-                        if name.isEmpty {
-                            begin(found, "")
-                        } else if let name = unnumberedTitle {
+                        if let name = unnumberedTitle {
                             begin(found, name)
                             inTitle = false
                         } else {
+                            // The title may follow on another line (or later in the PDF's
+                            // reading order), so wait for it instead of naming it "73.".
                             strayNumber = found
                         }
                         continue
@@ -183,7 +274,8 @@ public enum SongbookImporter {
             $0 == "A" || !isChord($0)
         }
         let result = words.joined(separator: " ")
-        return result.contains(where: \.isLetter) ? result : nil
+        // A stray one-letter glyph is noise from the PDF, not a sung line.
+        return result.filter(\.isLetter).count > 1 ? result : nil
     }
 
     static func isAllCaps(_ text: String) -> Bool {

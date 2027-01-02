@@ -103,7 +103,8 @@ public final class WebSession: WebSessionHandler {
 
     private var nextSectionHeading: String? {
         guard let song = currentSong, let index = currentSectionIndex else { return nil }
-        return SectionTracker.expectedNextHeading(in: song, after: index)
+        let lastVerse = sectionTracker?.songIndex == currentSongIndex ? sectionTracker?.lastVerseIndex : nil
+        return SectionTracker.expectedNextHeading(in: song, after: index, lastVerse: lastVerse)
     }
 
     public func loadSongs() async {
@@ -316,10 +317,12 @@ public final class WebSession: WebSessionHandler {
             WebCandidateState(id: $0.songIndex, title: matcher.songs[$0.songIndex].title, score: $0.score)
         }
         let locked = detector.current
-        let clearDirectGuess = matches.first.map { $0.score >= SongDetector.directScore } ?? false
-        let followingLockedSong = locked != nil
-            && sectionTracker?.songIndex == locked
-            && sectionMisses < sectionGraceChecks
+        let lockedTracker = locked != nil && sectionTracker?.songIndex == locked
+        let lockedPartMatches = lockedTracker && sectionTracker?.currentPartMatches == true
+        let clearDirectGuess = !lockedPartMatches
+            && (matches.first.map { $0.score >= SongDetector.directScore } ?? false)
+        let followingLockedSong = lockedTracker
+            && (sectionMisses < sectionGraceChecks || lockedPartMatches)
         if followingLockedSong && !clearDirectGuess {
             if isAutoMode { showAutomaticSong() }
             changed()
@@ -361,7 +364,7 @@ public final class WebSession: WebSessionHandler {
         let words = sectionTracker?.current == nil ? 20 : SectionTracker.recentWords
         let heard = activeTrack.recentText(seconds: 15, maxWords: words)
         sectionTracker?.update(heard: [heard])
-        if sectionTracker?.isConfident == true {
+        if sectionTracker?.isConfident == true || sectionTracker?.currentPartMatches == true {
             sectionMisses = 0
         } else {
             sectionMisses += 1
@@ -473,6 +476,7 @@ public final class WebSession: WebSessionHandler {
             fullText: fullText,
             isEmpty: isEmpty,
             status: status,
+            serverAddress: nil,
             mirror: false
         )
         return snapshot.jsonString()
